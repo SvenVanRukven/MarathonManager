@@ -1,0 +1,59 @@
+:root {
+  --bg: #e6e6e6;
+  --panel: #f4f4f4;
+  --line: #b5b5b5;
+  --ink: #1c1c1c;
+  --accent: #1f4e79;
+  --warn: #8a1c1c;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font: 13px/1.35 "Segoe UI", Tahoma, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+}
+header, nav, footer, main { padding: 8px 12px; }
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  background: #f7f7f7;
+  border-bottom: 1px solid var(--line);
+}
+.brand { font-weight: 700; font-size: 16px; }
+.brand span { font-weight: 400; color: #555; }
+.counters { display: flex; gap: 14px; margin-left: auto; align-items: baseline; }
+.counters strong { font-size: 18px; }
+.clock { min-width: 72px; font-variant-numeric: tabular-nums; }
+nav { display: flex; gap: 4px; background: #ddd; }
+.tab, button {
+  border: 1px solid #888;
+  background: #f3f3f3;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.tab.active { background: white; border-bottom-color: white; font-weight: 700; }
+.panel { background: var(--panel); border: 1px solid var(--line); padding: 10px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.desk { display: grid; grid-template-columns: 220px 1fr; gap: 10px; }
+.actions { display: flex; flex-direction: column; gap: 6px; }
+fieldset { border: 1px solid var(--line); margin: 0; padding: 8px; background: white; }
+label { display: block; margin: 4px 0; }
+input, select { width: 100%; padding: 3px 4px; }
+input[type="checkbox"] { width: auto; margin-right: 6px; }
+label:has(input[type="checkbox"]) { display: flex; align-items: center; }
+.actions input, .actions select, header input, header select { width: auto; }
+table { width: 100%; border-collapse: collapse; background: white; margin-bottom: 10px; }
+th, td { border: 1px solid #ccc; padding: 3px 5px; text-align: left; }
+th { background: #ececec; }
+.note, .muted { color: #444; }
+.message { margin: 8px 12px; padding: 6px 8px; background: #fff4d6; border: 1px solid #d2b56b; }
+.message.error { background: #f8d6d6; border-color: #c07070; color: var(--warn); }
+footer { display: flex; justify-content: space-between; border-top: 1px solid var(--line); }
+h2 { font-size: 14px; margin: 10px 0 6px; }
+@media (max-width: 800px) {
+  .desk { grid-template-columns: 1fr; }
+  .counters { margin-left: 0; }
+}

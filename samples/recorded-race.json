@@ -1,0 +1,14 @@
+{
+  "note": "Recorded finish-line passings for a 3-lap demo. Offsets are milliseconds after Start. This is not an AMB/MYLAPS protocol dump.",
+  "passings": [
+    { "transponder": "1001", "offset_ms": 31000, "hits": 12, "strength": 88, "decoder": "finish" },
+    { "transponder": "1002", "offset_ms": 32200, "hits": 11, "strength": 84, "decoder": "finish" },
+    { "transponder": "1003", "offset_ms": 33500, "hits": 10, "strength": 80, "decoder": "finish" },
+    { "transponder": "1001", "offset_ms": 62000, "hits": 12, "strength": 90, "decoder": "finish" },
+    { "transponder": "1002", "offset_ms": 64100, "hits": 11, "strength": 83, "decoder": "finish" },
+    { "transponder": "1003", "offset_ms": 66800, "hits": 9, "strength": 77, "decoder": "finish" },
+    { "transponder": "1001", "offset_ms": 93000, "hits": 13, "strength": 91, "decoder": "finish" },
+    { "transponder": "1002", "offset_ms": 96200, "hits": 10, "strength": 82, "decoder": "finish" },
+    { "transponder": "9999", "offset_ms": 97000, "hits": 4, "strength": 40, "decoder": "finish" }
+  ]
+}

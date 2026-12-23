@@ -1,0 +1,35 @@
+# Race rules in version 1
+
+These are desk rules for MarathonManager 0.1. They are not official KNSB uitslag rules. RMI 1.99.7 screenshots show the labels, not filled gap values or a live finish. Where the source behaviour is unknown, this file states the simple rule the desk uses.
+
+## Start and laps
+
+- **Begin** opens the race and resets laps.
+- **Start** starts the clock. A later **Start** after **Stil leggen** resumes the same clock.
+- **Start bij finish** is stored from the IJsbaan tab. Version 1 counts finish-line passings only. With the box checked or cleared, the first counted passing after Start is lap 1.
+- A passing counts when the race is started, the transponder belongs to a rider still racing, the time is not before Start, and the same transponder was not already counted inside the duplicate window (default 2000 ms).
+- Passings before Start, while paused, or from an unknown chip are stored and not counted.
+- **Gemist** adds one lap for the selected rider at the current time. It is an operator correction, not a reconstructed decoder time.
+
+## Kop, peloton, and gaps
+
+- **Kop** is the highest lap among riders still racing.
+- **Peloton** is the lap held by the largest group of riders still racing. If two lap counts have the same number of riders, the higher lap is the peloton.
+- **Totaal** is the number of riders still racing.
+- **Ronden te gaan** is planned laps minus Kop, and never below zero.
+- **Voor** and **Kop** on the stand use the same simple gap to the current leader: a time if both riders are on the same lap, otherwise `+N ronde` or `+N ronden`.
+- **Int** is that same gap to the rider immediately ahead in the stand.
+- Gap times use the moment each rider reached the shared lap. Units were not visible on the idle RMI screens.
+
+## Finish
+
+- **Finish rijder** finishes one rider and gives the next rank.
+- **Finish** ranks every rider still racing by laps, then by the time they reached that lap, then by bib, and stores the result.
+- **Auto finish**, when checked, finishes a rider as soon as that rider's counted laps reach the planned distance.
+- **Ronden achterstand**: after someone has finished the planned distance, a rider still racing is closed as `achterstand` when the lap deficit is at least this number. Default 1 means a rider one or more laps behind the finisher is closed; a rider on the same lap continues.
+- **Maximum interval**: after a rider has finished the planned distance, if no counted passing arrives for this many seconds, remaining riders are closed as `uitgevallen`. The check runs when the desk asks for state.
+- **Einde** is allowed after the race is finished. The result rows are already stored at finish.
+
+## What these rules do not decide
+
+Sprint points, official tie breaks, multi-loop rink sectors, decoder time versus PC time, and printed uitslag layout are left for a later version.
