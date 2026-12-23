@@ -1,17 +1,20 @@
 # MarathonManager
 
-Rust race desk for ice speed skating, with Postgres for one event and a nationwide archive.
+Native Rust desktop race desk for ice speed skating, with Postgres for one event and a nationwide archive.
 
-Version 0.1 covers the first operator loop: create or load an event, manage riders, start a race, count laps from passings, finish, and store the result. An event runs against a local database and can sync riders and results to the central archive later. There is no live multi-rink view.
+This is a desktop window (`eframe` / `egui`). It is not a browser app.
+
+Version 0.2 covers the first operator loop: create or load an event, manage riders, start a race, count laps from passings, finish, and store the result. An event runs against a local database and can sync riders and results to the central archive later. There is no live multi-rink view.
 
 The desk follows the RMI 1.99.7 race flow where the screenshots show it: riders keyed by relation number and bib, Kop and Peloton, laps, and a live stand. Dutch labels are used on the desk. Lap, gap, and auto-finish rules are the simple rules in [docs/race-rules.md](docs/race-rules.md). They are not official uitslag rules.
 
-Timing hardware is not required. The desk accepts simulated passings and a recorded JSON logfile. The decoder hook for `localhost:5403` is in `src/timing.rs` (`DecoderSource`). Version 1 refuses the connection on purpose.
+Timing hardware is not required. The desk accepts simulated passings and a recorded JSON logfile. The decoder hook for `localhost:5403` is in `src/timing.rs` (`DecoderSource`). This version refuses the connection on purpose.
 
 ## Requirements
 
 - Rust 1.100 or newer (`rust-toolchain.toml` pins 1.100.1)
 - PostgreSQL 16 (or another current Postgres)
+- A desktop session. On Linux the build needs the usual window libraries, for example `libxkbcommon-dev`, `libxcb-render0-dev`, and `libgtk-3-dev`.
 
 ## Postgres
 
@@ -38,9 +41,7 @@ Override with `LOCAL_DATABASE_URL` and `CENTRAL_DATABASE_URL`. See `.env.example
 ./scripts/run.sh
 ```
 
-Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
-
-The server applies `migrations/local.sql` and `migrations/central.sql` on startup.
+A MarathonManager window opens. The app applies `migrations/local.sql` and `migrations/central.sql` on startup.
 
 ## Operator path
 
