@@ -387,6 +387,24 @@ impl DeskApp {
             });
             return;
         }
+        if dialog == Dialog::Restart {
+            ui.label(bold("Evenement opnieuw starten?", 22.));
+            ui.label("De uitslag van deze wedstrijd blijft bewaard. Er komt een nieuwe wedstrijd met dezelfde deelnemers en baaninstellingen.");
+            ui.horizontal(|ui| {
+                if ui.add(action("Opnieuw starten")).clicked()
+                    && self.prepare_switch()
+                    && self.run(async |d| d.restart_finished().await)
+                {
+                    self.dialog = None;
+                    self.page = Page::Race;
+                    self.ok("Nieuwe wedstrijd geladen. Controleer de startlijst en druk op Begin.");
+                }
+                if ui.add(secondary("Annuleren")).clicked() {
+                    ui.close();
+                }
+            });
+            return;
+        }
         let create = dialog == Dialog::Event;
         ui.label(bold(
             if create {
@@ -417,7 +435,7 @@ impl DeskApp {
                     "Wedstrijd toevoegen"
                 }))
                 .clicked()
-                && self.can_switch()
+                && self.prepare_switch()
             {
                 let f = &self.event_form;
                 let Ok(planned_laps) = f.laps.trim().parse::<i32>() else {
@@ -482,7 +500,19 @@ impl DeskApp {
             },
         );
         let editable = self.view.phase == "idle";
-        if !editable {
+        if self.view.phase == "finished" {
+            ui.label(hint("Deze wedstrijd is gefinisht. Start het evenement opnieuw of maak een nieuw evenement."));
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(self.can_switch(), action("Opnieuw starten"))
+                    .clicked()
+                {
+                    self.open(Dialog::Restart);
+                }
+                self.new_event_button(ui);
+            });
+            ui.add_space(8.);
+        } else if !editable {
             ui.label(hint("De instellingen zijn vergrendeld na Begin. Maak een nieuwe wedstrijd voor een andere afstand."));
         }
         split(ui, ui.available_width() * 0.55, |left, right| {

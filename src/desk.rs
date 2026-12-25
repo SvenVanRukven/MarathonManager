@@ -313,6 +313,40 @@ impl Desk {
         self.load_into_desk(event_id, race_id).await
     }
 
+    /// Keep the finished result and open a new idle race with the same rink settings.
+    pub async fn restart_finished(&mut self) -> Result<(), DeskError> {
+        let previous = self.store.get_race(self.loaded_race()?).await?;
+        if previous.phase != "finished" {
+            return Err(DeskError::Message(
+                "Alleen een gefinishte wedstrijd kan opnieuw starten.".into(),
+            ));
+        }
+        let races = self.store.races_for_event(previous.event_id).await?;
+        let mut number = races.len() + 1;
+        let name = loop {
+            let candidate = format!("Wedstrijd {number}");
+            if races
+                .iter()
+                .all(|race| !race.name.eq_ignore_ascii_case(&candidate))
+            {
+                break candidate;
+            }
+            number += 1;
+        };
+        self.add_race(name, previous.planned_laps).await?;
+        self.update_settings(RaceSettingsPatch {
+            planned_laps: Some(previous.planned_laps),
+            lap_length_m: Some(previous.lap_length_m),
+            start_at_finish: Some(previous.start_at_finish),
+            auto_finish: Some(previous.auto_finish),
+            auto_finish_laps_behind: Some(previous.auto_finish_laps_behind),
+            auto_finish_max_interval_secs: Some(previous.auto_finish_max_interval_secs),
+            duplicate_window_ms: Some(previous.duplicate_window_ms),
+            name: None,
+        })
+        .await
+    }
+
     pub async fn load_event(&mut self, event_id: Uuid) -> Result<(), DeskError> {
         let races = self.store.races_for_event(event_id).await?;
         let race = races
