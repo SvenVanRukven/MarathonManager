@@ -15,9 +15,11 @@ begin
     assert (select count(*) from public.live_boards where revision = 0 and snapshot is null) = 2;
     assert not has_table_privilege('public.live_venues', 'UPDATE');
     assert not has_table_privilege('public.live_operator_venues', 'SELECT');
+    assert has_table_privilege('public.live_publish_venues', 'SELECT');
     assert not has_table_privilege('live_private.boards', 'INSERT');
+    assert not has_table_privilege('public.live_boards', 'INSERT');
     assert not has_table_privilege('live_private.operators', 'SELECT');
-    assert not has_function_privilege('public.publish_live_timing(text,bigint,uuid,jsonb)', 'EXECUTE');
+    assert has_function_privilege('public.publish_live_timing(text,bigint,uuid,jsonb)', 'EXECUTE');
 end $$;
 
 set local role authenticated;
@@ -27,11 +29,11 @@ declare
     doc jsonb := current_setting('mm.fixture')::jsonb;
     req uuid := gen_random_uuid();
 begin
-    assert (select count(*) from public.live_operator_venues) = 1;
+    assert (select count(*) from public.live_publish_venues) = 2;
     assert not has_table_privilege('live_private.operators', 'INSERT');
     begin
-        perform public.publish_live_timing('other', 0, req, doc);
-        raise exception 'Unassigned rink accepted';
+        perform public.publish_live_timing('missing', 0, req, doc);
+        raise exception 'Unknown rink accepted';
     exception when insufficient_privilege then null;
     end;
     begin

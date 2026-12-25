@@ -125,8 +125,8 @@ begin
     assert public.publish_live_timing('south-rink',0,gen_random_uuid(),doc) = 1;
     assert public.publish_live_timing('south-rink',1,gen_random_uuid(),doc || '{"phase":"paused"}') = 2;
     begin
-        perform public.publish_live_timing('north-rink',0,gen_random_uuid(),doc);
-        raise exception 'Unauthorized publish succeeded';
+        perform public.publish_live_timing('missing-rink',0,gen_random_uuid(),doc);
+        raise exception 'Unknown venue accepted';
     exception when insufficient_privilege then null; end;
     begin
         perform public.live_remove_operator(auth.uid(),null);
@@ -159,21 +159,18 @@ set local request.jwt.claim.sub = '00000000-0000-4000-a000-000000000002';
 do $$
 begin
     assert not exists (select from public.live_operator_venues);
-    begin
-        perform public.publish_live_timing('south-rink',2,gen_random_uuid(),null);
-        raise exception 'Revoked operator still has access';
-    exception when insufficient_privilege then null; end;
+    assert public.publish_live_timing('south-rink',2,gen_random_uuid(),null) = 3;
 end $$;
 set local role anon;
 do $$
 begin
     assert (select snapshot is null and revision = 2 from public.live_boards where venue_slug='new-rink');
-    assert (select snapshot->>'phase' = 'paused' from public.live_boards where venue_slug='south-rink');
+    assert (select snapshot is null and revision = 3 from public.live_boards where venue_slug='south-rink');
 end $$;
 reset role;
 do $$
 begin
     assert (select count(*) from auth.users where email = 'operator@example.test') = 1;
-    assert (select count(*) from realtime.test_messages) = 5;
+    assert (select count(*) from realtime.test_messages) = 6;
 end $$;
 rollback;

@@ -1,4 +1,4 @@
-//! Live Marathon operator assignments and opt-in, one-way race publication.
+//! Live Marathon publication with the project URL and publishable key.
 //! Changes are coalesced while offline. Local timing never awaits the network.
 mod api;
 mod snapshot;
@@ -12,7 +12,7 @@ use tokio::{runtime::Handle, sync::watch, task::JoinHandle, time::sleep};
 use uuid::Uuid;
 
 use crate::desk::DeskView;
-pub use api::{Error, Operator, OperatorAssignment, Venue};
+pub use api::{Board, Error, Venue};
 pub use snapshot::{average_kmh, Snapshot};
 
 #[derive(Clone)]
@@ -36,25 +36,23 @@ pub struct Publisher {
 impl Publisher {
     pub fn start(
         runtime: &Handle,
-        operator: Operator,
+        board: Board,
         venue_index: usize,
         names: bool,
         view: &DeskView,
     ) -> Result<Self, Error> {
-        let venue = operator
+        let venue = board
             .venues
-            .as_ref()
-            .map_err(|_| Error::Stop("Laad eerst de toegewezen banen."))?
             .get(venue_index)
             .cloned()
-            .ok_or(Error::Stop("Kies een toegewezen baan."))?;
+            .ok_or(Error::Stop("Kies een baan."))?;
         let names = names && venue.allow_names;
         let first = Snapshot::from_view(view, names, Utc::now())
             .ok_or(Error::Stop("Laad eerst de wedstrijd die je wilt delen."))?;
         let race_id = first.race_id;
         let (tx, rx) = watch::channel(Some(first));
         let (state_tx, state) = watch::channel(Status::Sending);
-        let worker = runtime.spawn(publish(operator, venue.clone(), rx, state_tx));
+        let worker = runtime.spawn(publish(board, venue.clone(), rx, state_tx));
         Ok(Self {
             venue,
             race_id,
@@ -96,7 +94,7 @@ impl Drop for Publisher {
 }
 
 async fn publish(
-    mut operator: Operator,
+    mut board: Board,
     venue: Venue,
     mut changes: watch::Receiver<Option<Snapshot>>,
     state: watch::Sender<Status>,
@@ -112,7 +110,7 @@ async fn publish(
         }
         let mut delay = 1;
         loop {
-            match operator
+            match board
                 .write(&venue.slug, revision, id, pending.as_ref())
                 .await
             {
