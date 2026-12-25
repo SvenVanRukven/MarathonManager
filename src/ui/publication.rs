@@ -1,11 +1,80 @@
 use super::*;
-use crate::live::{self, Operator, Publisher, Snapshot, Status};
+use crate::live::{self, Operator, OperatorAssignment, Publisher, Snapshot, Status, Venue};
 use tokio::sync::oneshot;
+
+enum SessionUpdate {
+    Login(Result<Operator, live::Error>),
+    Operators(Operator, OperatorList),
+}
+
+struct OperatorList {
+    notice: Option<String>,
+    rows: Result<Vec<OperatorAssignment>, live::Error>,
+}
+
+#[derive(Default)]
+struct OperatorPanel {
+    list: Option<OperatorList>,
+    email: String,
+    venue: Option<usize>,
+    removing: Option<usize>,
+    all_venues: bool,
+}
+
+enum OperatorAction {
+    Refresh,
+    Assign { email: String, venue: String },
+    Remove { user: Uuid, venue: Option<String> },
+}
+
+impl OperatorAction {
+    async fn apply(self, operator: &mut Operator) -> Result<Option<String>, live::Error> {
+        let notice = match self {
+            Self::Refresh => return Ok(None),
+            Self::Assign { email, venue } => {
+                if operator.assign_operator(&email, &venue).await? {
+                    "Baan toegewezen.".into()
+                } else {
+                    "Deze operator heeft al toegang tot deze baan.".into()
+                }
+            }
+            Self::Remove { user, venue } => {
+                match operator.remove_operator(user, venue.as_deref()).await? {
+                    0 => "Deze toegang was al ingetrokken.".into(),
+                    1 => "Eén toewijzing verwijderd.".into(),
+                    n => format!("{n} toewijzingen verwijderd."),
+                }
+            }
+        };
+        Ok(Some(notice))
+    }
+}
+
+fn venue_picker(ui: &mut Ui, id: &str, venues: &[Venue], selected: &mut Option<usize>) {
+    egui::ComboBox::from_id_salt(id)
+        .width(ui.available_width())
+        .truncate()
+        .selected_text(
+            selected
+                .and_then(|i| venues.get(i))
+                .map_or("Selecteer baan…", |v| v.name.as_str()),
+        )
+        .show_ui(ui, |ui| {
+            for (i, venue) in venues.iter().enumerate() {
+                ui.selectable_value(
+                    selected,
+                    Some(i),
+                    format!("{}  /{}", venue.name, venue.slug),
+                );
+            }
+        });
+}
 
 pub(super) struct LiveControls {
     pub publisher: Option<Publisher>,
     operator: Option<Operator>,
-    login: Option<oneshot::Receiver<Result<Operator, live::Error>>>,
+    pending: Option<oneshot::Receiver<SessionUpdate>>,
+    operators: Option<OperatorPanel>,
     url: String,
     key: String,
     email: String,
@@ -21,7 +90,8 @@ impl Default for LiveControls {
         Self {
             publisher: None,
             operator: None,
-            login: None,
+            pending: None,
+            operators: None,
             url: std::env::var("SUPABASE_URL").unwrap_or_default(),
             key: std::env::var("SUPABASE_PUBLISHABLE_KEY").unwrap_or_default(),
             email: String::new(),
@@ -44,7 +114,7 @@ impl LiveControls {
     }
 
     pub fn busy(&self) -> bool {
-        self.login.is_some() || self.publisher.is_some()
+        self.pending.is_some() || self.publisher.is_some()
     }
     pub fn confirmed(&self) -> bool {
         self.publisher
@@ -67,18 +137,25 @@ impl LiveControls {
     }
 
     pub fn poll(&mut self) {
-        let Some(rx) = &mut self.login else {
+        let Some(rx) = &mut self.pending else {
             return;
         };
         match rx.try_recv() {
-            Ok(Ok(operator)) => self.operator = Some(operator),
-            Ok(Err(err)) => self.error = Some(err.to_string()),
+            Ok(SessionUpdate::Login(Ok(operator))) => self.operator = Some(operator),
+            Ok(SessionUpdate::Login(Err(err))) => self.error = Some(err.to_string()),
+            Ok(SessionUpdate::Operators(operator, list)) => {
+                self.operator = Some(operator);
+                if let Some(panel) = &mut self.operators {
+                    panel.list = Some(list);
+                }
+            }
             Err(oneshot::error::TryRecvError::Empty) => return,
             Err(oneshot::error::TryRecvError::Closed) => {
-                self.error = Some("Aanmelden onderbroken.".into())
+                self.operators = None;
+                self.error = Some("Verzoek onderbroken. Meld je opnieuw aan.".into());
             }
         }
-        self.login = None;
+        self.pending = None;
     }
 
     fn load_venues(&mut self, runtime: &Runtime) {
@@ -87,17 +164,52 @@ impl LiveControls {
         self.venue = None;
         self.names = false;
         self.confirm = false;
-        self.login = Some(rx);
+        self.pending = Some(rx);
         if let Some(operator) = self.operator.take() {
             runtime.spawn(async move {
-                let _ = tx.send(operator.reload_venues().await);
+                let _ = tx.send(SessionUpdate::Login(operator.reload_venues().await));
             });
             return;
         }
         let (url, key, email) = (self.url.clone(), self.key.clone(), self.email.clone());
         let password = std::mem::take(&mut self.password);
         runtime.spawn(async move {
-            let _ = tx.send(Operator::login(&url, &key, &email, &password).await);
+            let result = Operator::login(&url, &key, &email, &password).await;
+            let _ = tx.send(SessionUpdate::Login(result));
+        });
+    }
+
+    fn manage(&mut self, runtime: &Runtime, action: OperatorAction) {
+        // Move the sole session into the task and always return it, including
+        // any refreshed tokens, even if the operation or the next read fails.
+        let Some(mut operator) = self.operator.take() else {
+            return;
+        };
+        let panel = self.operators.get_or_insert_default();
+        panel.removing = None;
+        panel.list = None;
+        let (tx, rx) = oneshot::channel();
+        self.pending = Some(rx);
+        runtime.spawn(async move {
+            let (notice, rows) = match action.apply(&mut operator).await {
+                Ok(notice) => (notice, operator.list_operators().await),
+                Err(error) => (None, Err(error)),
+            };
+            let _ = tx.send(SessionUpdate::Operators(
+                operator,
+                OperatorList { notice, rows },
+            ));
+        });
+    }
+
+    fn session_actions(&mut self, ui: &mut Ui, runtime: &Runtime) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.add(secondary("Banen opnieuw laden")).clicked() {
+                self.load_venues(runtime);
+            } else if ui.button("Afmelden").clicked() {
+                self.operator = None;
+                self.reset_race();
+            }
         });
     }
 
@@ -168,50 +280,38 @@ impl LiveControls {
             } else if ui.button("Terug naar aanmelden").clicked() {
                 self.reset_race();
             }
-        } else if self.login.is_some() {
+        } else if self.pending.is_some() {
             ui.spinner();
             ui.label(hint("Baanrechten ophalen…"));
         } else if let Some(operator) = &self.operator {
+            if operator.is_superadmin() {
+                let open = ui.horizontal_wrapped(|ui| {
+                    pill(ui, "Superadmin", BLUE, TINT);
+                    ui.add(secondary("Operators beheren")).clicked()
+                });
+                if open.inner {
+                    self.manage(runtime, OperatorAction::Refresh);
+                    return None;
+                }
+            }
             let venues = match &operator.venues {
                 Ok(venues) => venues,
                 Err(error) => {
                     ui.colored_label(ORANGE, error.to_string());
                     ui.label(hint("Zie docs/live-timing.md voor de projectcontrole. Er is niets gepubliceerd."));
-                    if ui.add(action("Banen opnieuw laden")).clicked() {
-                        self.load_venues(runtime);
-                    } else if ui.button("Afmelden").clicked() {
-                        self.operator = None;
-                    }
+                    self.session_actions(ui, runtime);
                     return None;
                 }
             };
             ui.label(hint("Kies expliciet de baan waarvoor je bevoegd bent."));
             let previous = self.venue;
-            egui::ComboBox::from_id_salt("authorized-venue")
-                .width(ui.available_width())
-                .truncate()
-                .selected_text(
-                    self.venue
-                        .map(|i| venues[i].name.as_str())
-                        .unwrap_or("Selecteer baan…"),
-                )
-                .show_ui(ui, |ui| {
-                    for (i, venue) in venues.iter().enumerate() {
-                        ui.selectable_value(
-                            &mut self.venue,
-                            Some(i),
-                            format!("{}  /{}", venue.name, venue.slug),
-                        );
-                    }
-                });
+            venue_picker(ui, "authorized-venue", venues, &mut self.venue);
             if self.venue != previous {
                 self.confirm = false;
                 self.names = false;
             }
             let Some(index) = self.venue else {
-                if ui.button("Afmelden").clicked() {
-                    self.operator = None;
-                }
+                self.session_actions(ui, runtime);
                 return None;
             };
             let venue = &venues[index];
@@ -247,9 +347,8 @@ impl LiveControls {
                     Ok(p) => self.publisher = Some(p),
                     Err(error) => self.error = Some(error.to_string()),
                 }
-            } else if ui.button("Afmelden").clicked() {
-                self.operator = None;
-                self.reset_race();
+            } else {
+                self.session_actions(ui, runtime);
             }
         } else {
             ui.label(hint(
@@ -275,8 +374,163 @@ impl LiveControls {
     }
 }
 
+impl OperatorPanel {
+    fn assignment_row(ui: &mut Ui, row: &OperatorAssignment) -> bool {
+        let mut revoke = false;
+        sides(
+            ui,
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    ui.add(egui::Label::new(bold(&row.email, 14.)).truncate());
+                    let venue = format!("{}  /{}", row.venue_name, row.venue_slug);
+                    ui.add(egui::Label::new(hint(venue)).truncate());
+                });
+            },
+            |ui| revoke = ui.add(secondary("Intrekken…")).clicked(),
+        );
+        revoke
+    }
+
+    fn show(&mut self, ui: &mut Ui, operator: &Operator) -> Option<OperatorAction> {
+        let list = self.list.as_ref()?;
+        if let Some(row) = self.removing.and_then(|i| list.rows.as_ref().ok()?.get(i)) {
+            return card(ui, |ui| {
+                ui.label(bold("Operatortoegang intrekken?", 21.));
+                ui.label(bold(&row.email, 16.));
+                ui.label(format!("Baan: {}  /{}", row.venue_name, row.venue_slug));
+                ui.checkbox(
+                    &mut self.all_venues,
+                    "Ook de toegang tot alle andere banen intrekken",
+                );
+                ui.label(hint(
+                    "Alleen de toewijzingen worden verwijderd. Het account blijft bestaan.",
+                ));
+                ui.horizontal(|ui| {
+                    let label = if self.all_venues {
+                        "Toegang tot alle banen intrekken"
+                    } else {
+                        "Toegang tot deze baan intrekken"
+                    };
+                    if ui.add(action(label).fill(RED)).clicked() {
+                        return Some(OperatorAction::Remove {
+                            user: row.user_id,
+                            venue: (!self.all_venues).then(|| row.venue_slug.clone()),
+                        });
+                    }
+                    if ui.add(secondary("Annuleren")).clicked() {
+                        self.removing = None;
+                    }
+                    None
+                })
+                .inner
+            });
+        }
+
+        let mut next = None;
+        split(ui, ui.available_width() - 352., |left, right| {
+            card(left, |ui| {
+                sides(
+                    ui,
+                    |ui| title(ui, icon::USERS_THREE, "Toewijzingen"),
+                    |ui| {
+                        if ui.add(secondary("Vernieuwen")).clicked() {
+                            next = Some(OperatorAction::Refresh);
+                        }
+                    },
+                );
+                if let Some(notice) = &list.notice {
+                    ui.colored_label(GREEN, notice);
+                }
+                let rows = match &list.rows {
+                    Err(error) => {
+                        ui.colored_label(RED, error.to_string());
+                        return;
+                    }
+                    Ok(rows) if rows.is_empty() => {
+                        ui.label(hint("Er zijn nog geen banen toegewezen."));
+                        return;
+                    }
+                    Ok(rows) => rows,
+                };
+                egui::ScrollArea::vertical()
+                    .id_salt("operator-assignments")
+                    .max_height((ui.ctx().content_rect().height() - 300.).max(210.))
+                    .show_rows(ui, 38., rows.len(), |ui, visible| {
+                        for i in visible {
+                            if Self::assignment_row(ui, &rows[i]) {
+                                self.removing = Some(i);
+                                self.all_venues = false;
+                            }
+                        }
+                    });
+            });
+            card(right, |ui| {
+                title(ui, icon::PLUS, "Baan toewijzen");
+                ui.label(hint("De operator moet al een geregistreerd account met een bevestigd e-mailadres hebben."));
+                let Ok(venues) = &operator.venues else {
+                    ui.colored_label(
+                        ORANGE,
+                        "Ga terug naar Live Marathon en laad de banen opnieuw.",
+                    );
+                    return;
+                };
+                field(
+                    ui,
+                    "E-mailadres",
+                    &mut self.email,
+                    "E-mailadres van de operator",
+                );
+                ui.label(bold("Baan", 13.).color(LABEL));
+                venue_picker(ui, "operator-venue", venues, &mut self.venue);
+                let selected = self.venue.and_then(|i| venues.get(i));
+                if ui
+                    .add_enabled(
+                        selected.is_some() && !self.email.trim().is_empty(),
+                        action("Baan toewijzen"),
+                    )
+                    .clicked()
+                {
+                    next = selected.map(|v| OperatorAction::Assign {
+                        email: self.email.clone(),
+                        venue: v.slug.clone(),
+                    });
+                }
+            });
+        });
+        next
+    }
+}
+
 impl DeskApp {
     pub(super) fn live_page(&mut self, ui: &mut Ui) {
+        if let Some(panel) = &mut self.live.operators {
+            let mut back = false;
+            heading(
+                ui,
+                "Operators beheren",
+                &format!("Live Marathon · {}", self.live.email.trim()),
+                |ui| {
+                    back = ui
+                        .add_enabled(
+                            self.live.pending.is_none(),
+                            secondary("Terug naar Live Marathon"),
+                        )
+                        .clicked();
+                },
+            );
+            if back {
+                self.live.operators = None;
+            } else if let Some(operator) = &self.live.operator {
+                if let Some(action) = panel.show(ui, operator) {
+                    self.live.manage(&self.runtime, action);
+                }
+            } else {
+                ui.spinner();
+                ui.label(hint("Toewijzingen bijwerken…"));
+            }
+            return;
+        }
         heading(ui, "Live Marathon", &self.event_info(), |ui| {
             if ui
                 .add_enabled(

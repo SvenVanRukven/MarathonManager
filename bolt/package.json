@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "tsc --noEmit --strict --skipLibCheck --target ES2022 --module nodenext --types node --allowImportingTsExtensions liveTiming.ts liveTiming.test.ts",
-    "test": "npm run check && node --experimental-strip-types --test liveTiming.test.ts"
+    "check": "tsc --noEmit --strict --skipLibCheck --target ES2022 --module nodenext --types node --allowImportingTsExtensions liveTiming.ts liveTiming.test.ts liveOperators.ts liveOperators.test.ts",
+    "test": "npm run check && node --experimental-strip-types --test liveTiming.test.ts liveOperators.test.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.121.0"
