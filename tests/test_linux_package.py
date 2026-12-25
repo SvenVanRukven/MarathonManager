@@ -26,6 +26,10 @@ class LinuxPackage(unittest.TestCase):
             self.assertFalse((app / "Cargo.toml").exists())
             self.assertFalse((app / ".env").exists())
             self.assertTrue((app / "supabase/check-live-timing.sql").is_file())
+            for source in ("liveOperators.ts", "liveOperators.test.ts", "BOLT-OPERATORS-PROMPT.md"):
+                self.assertTrue((app / "bolt" / source).is_file())
+            for migration in (repo / "supabase/migrations").glob("*.sql"):
+                self.assertEqual((app / migration.relative_to(repo)).read_bytes(), migration.read_bytes())
             setup = app / "scripts/setup-postgres.sh"
             self.assertTrue(os.access(setup, os.X_OK))
             # Observe launcher dispatch without installing anything on the host.

@@ -26,7 +26,8 @@ def main():
         "samples/recorded-race.json",
         "samples/decoder.jsonl", "bolt/liveTiming.ts", "bolt/sample-board.json",
         "bolt/BOLT-PROMPT.md", "bolt/liveTiming.test.ts", "bolt/package.json",
-        "bolt/package-lock.json",
+        "bolt/package-lock.json", "bolt/liveOperators.ts", "bolt/liveOperators.test.ts",
+        "bolt/BOLT-OPERATORS-PROMPT.md",
     )}
     for migration in (root / "supabase/migrations").glob("*.sql"):
         files[migration.relative_to(root).as_posix()] = migration

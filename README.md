@@ -4,6 +4,8 @@ Native Rust race desk for marathon speed skating on Windows and Linux. The opera
 
 **Building the spectator site in Bolt.new?** Start with [the Supabase setup and API contract](docs/live-timing.md). The website only needs the [TypeScript reader](bolt/liveTiming.ts) and a publishable key. [Copy this prompt into Bolt](bolt/BOLT-PROMPT.md). No website or browser server is needed for the desktop.
 
+**Managing operators?** Sign in as the Live Marathon superadmin and open **Live Marathon → Operators beheren** before starting publication. Assign a confirmed account to one or more banen, or revoke one or all assignments without deleting the account. The superadmin has automatic access to every registered baan. For the private web event manager, use the [separate Bolt prompt](bolt/BOLT-OPERATORS-PROMPT.md) and [operator API](bolt/liveOperators.ts). If Bolt already has a `live_boards` table, follow the [upgrade path](docs/live-timing.md#installing-on-another-project), never the fresh-install migration.
+
 **Trying it without hardware?** Open **Overzicht → Oefenwedstrijd → Oefenwedstrijd aanmaken**, then **Wedstrijd → Start** and **Tijdwaarneming → Start oefensimulator · 10×**. Watch five fictional riders on **Wedstrijd** or **Live Marathon**. This creates a new local event, not an online broadcast.
 
 ## Requirements
@@ -83,14 +85,13 @@ The app applies `migrations/local.sql` on startup. It only contacts and migrates
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
-shellcheck -x scripts/*.sh tests/postgres/linux_setup.sh
+shellcheck -x scripts/*.sh tests/postgres/*.sh
 python3 tests/test_linux_setup.py
 python3 tests/test_linux_package.py
 pg_virtualenv -t bash tests/postgres/linux_setup.sh
 pg_virtualenv -t cargo test --locked --test local_desk -- --ignored
-pg_virtualenv -t psql -X -v ON_ERROR_STOP=1 -f tests/postgres/supabase_stubs.sql \
-  -f supabase/migrations/20261225151204_live_marathon.sql -f tests/postgres/live_timing.sql
+bash tests/postgres/live_contracts.sh
 cd bolt && npm ci && npm test
 ```
 
-The database tests require Debian/Ubuntu `postgresql-common` with PostgreSQL installed. They run in **throwaway clusters only**. The SQL fixture substitutes Auth identities and records broadcast arguments; never install the stubs on Supabase. The reader tests use Node 22.18+ and do not need project keys.
+The database tests require Debian/Ubuntu `postgresql-common` with PostgreSQL installed. They run in **throwaway clusters only**. Both the fresh installation and Bolt upgrade are tested. The SQL fixture substitutes Auth identities and records broadcast arguments; never install the stubs on Supabase. The spectator and operator API tests use Node 22.18+ and do not need project keys.
