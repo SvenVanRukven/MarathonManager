@@ -1,6 +1,7 @@
 //! Native race-day workspace. The UI renders a snapshot of the local desk.
 //! The clock, network state and navigation do not trigger database reloads.
 mod event;
+mod output;
 mod people;
 mod publication;
 mod race;
@@ -69,6 +70,7 @@ pub struct DeskApp {
     race: race::RaceControls,
     timing: timing::Timing,
     live: publication::LiveControls,
+    export_job: Option<output::ExportJob>,
     show_names: bool,
     last_tick: Instant,
     // Drop the feeds before the runtime that owns their tasks.
@@ -90,6 +92,7 @@ impl DeskApp {
             race: Default::default(),
             timing: Default::default(),
             live: Default::default(),
+            export_job: None,
             show_names: true,
             last_tick: Instant::now(),
             runtime,
@@ -495,15 +498,6 @@ impl DeskApp {
             self.notice = None;
         }
     }
-
-    fn save(&mut self, name: &str, text: String) {
-        if let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() {
-            match std::fs::write(&path, text) {
-                Ok(()) => self.ok(format!("Opgeslagen in {}", path.display())),
-                Err(error) => self.error(error),
-            }
-        }
-    }
 }
 
 impl eframe::App for DeskApp {
@@ -511,7 +505,7 @@ impl eframe::App for DeskApp {
         let running = self.view.phase == "started";
         ctx.request_repaint_after(Duration::from_millis(if running || self.timing.running() {
             40
-        } else if self.live.busy() {
+        } else if self.live.busy() || self.export_job.is_some() {
             200
         } else {
             1000
@@ -523,6 +517,7 @@ impl eframe::App for DeskApp {
         {
             self.notice = None;
         }
+        self.poll_export();
         self.live.poll();
         self.drain_timing();
         if running && self.last_tick.elapsed() >= Duration::from_millis(250) {

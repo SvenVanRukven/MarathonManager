@@ -387,8 +387,3 @@ pub fn table(
         });
     clicked
 }
-
-pub fn save_file(ui: &mut Ui, label: &str) -> bool {
-    ui.add(secondary(format!("{}  {label}", icon::DOWNLOAD_SIMPLE)))
-        .clicked()
-}
