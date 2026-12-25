@@ -8,27 +8,41 @@ Native Rust race desk for marathon speed skating on Windows and Linux. The opera
 
 ## Requirements
 
-- PostgreSQL 16 and a desktop session. Use distinct databases for timing, the archive, and Supabase.
-- For source builds: Rust via rustup (`rust-toolchain.toml` pins 1.100.1), CMake, and a C/C++ compiler. On Windows use Visual Studio Build Tools with Desktop development with C++ and NASM. On Linux install the usual build and window libraries (e.g. `build-essential pkg-config cmake libxkbcommon-dev libxcb-render0-dev libgtk-3-dev`).
+- A graphical desktop session (X11 or Wayland on Linux) and PostgreSQL. Keep timing, the optional archive, and Supabase in separate databases.
+- The Linux x86-64 download targets glibc 2.31 or newer. No Rust, Cargo or Node installation is needed for the download.
+- Source builds require Rust via rustup (`rust-toolchain.toml` pins 1.100.1), CMake and a C/C++ compiler. On Windows use Visual Studio Build Tools with Desktop development with C++ and NASM.
 
-## Start the desk
+## Linux · Ubuntu, Debian, CachyOS and Arch
 
-For local development on Ubuntu:
+Extract the entire ZIP and open a terminal **inside `marathon-manager`**, next to `README.md`. For a source checkout, use the repository root. Run as your normal desktop user, not with `sudo`; setup requests elevated privileges only where needed.
 
 ```bash
-sudo apt-get install postgresql postgresql-contrib
-sudo service postgresql start
-./scripts/setup-postgres.sh
+./scripts/run.sh --setup    # first use: dependencies, local PostgreSQL, then the app
+./scripts/run.sh            # subsequent launches: no package changes or sudo
 ```
 
-The setup script creates:
+Use `./scripts/run.sh --setup --dry-run` to preview the package list without changing anything or launching. `./scripts/setup-postgres.sh` installs and prepares **only PostgreSQL**, without opening the desk. If extraction stripped permissions, run `chmod +x scripts/*.sh marathon-manager` in the download. Earlier ZIPs without a launcher can run `./marathon-manager` directly once PostgreSQL is configured.
+
+- **Ubuntu / Debian and derivatives:** setup uses `apt-get` and the distro's `pg_ctlcluster` to start the cluster on port 5432. If none is registered it uses `pg_createcluster`. Inspect nonstandard setups with `pg_lsclusters`.
+- **CachyOS / Arch and derivatives:** keep the system up to date through your normal system update process. Setup uses `pacman -S --needed`, initializes an empty `/var/lib/postgres/data` as `postgres` with local peer and TCP SCRAM authentication, and enables and starts `postgresql.service` for a new cluster. Setup never performs a full system upgrade, replaces existing data or upgrades a PostgreSQL major version. Resolve any version mismatch with the distro's PostgreSQL upgrade procedure before retrying.
+- Source checkouts also request build dependencies. If your package repositories lack `rustup`, install it from [rustup.rs](https://rustup.rs/) and rerun the launcher. Other distributions can start the app with `./scripts/run.sh` after manual dependency and database setup.
+
+### Local data and credentials
+
+Back up existing databases before upgrading. Setup targets **local PostgreSQL on port 5432** and creates only missing databases:
 
 | Database | Role |
 | --- | --- |
 | `marathon_local` | Event, riders, passings, laps, and results while the rink is running |
 | `marathon_central` | Nationwide rider archive keyed by Relnr., plus synced results |
 
-The script's defaults (`marathon`/`marathon` on `127.0.0.1:5432`) are **for local development only**. On Windows install PostgreSQL 16 and create the databases with pgAdmin, or run the following in PowerShell with the PostgreSQL `bin` folder on `PATH` (skip any objects already created):
+For a new `marathon` login the installer generates a random password and saves the two URLs privately in `${XDG_CONFIG_HOME:-$HOME/.config}/marathon-manager/postgres.env` (mode `0600`). The desk reads it automatically, including after extracting an update. Keep that file private. Existing logins and passwords are never reset. For an older installation using a custom password, retain its `.env` file. The old development fallback is not a production password.
+
+For a managed or nonstandard database, configure `LOCAL_DATABASE_URL` before `./scripts/run.sh --setup`: the desktop setup skips local PostgreSQL if this variable is set in your environment or `.env`. The standalone `setup-postgres.sh` always targets the local server. Precedence: environment, then `.env` in the app folder, then the generated Linux profile, then legacy defaults. Never commit credential files.
+
+## Windows
+
+Install PostgreSQL and create the databases with pgAdmin, or run the following in PowerShell with PostgreSQL's `bin` folder on `PATH` (skip any objects already created):
 
 ```powershell
 createuser -U postgres --pwprompt marathon
@@ -37,17 +51,7 @@ createdb -U postgres -O marathon marathon_central
 Copy-Item .env.example .env
 ```
 
-Use strong passwords. Set `LOCAL_DATABASE_URL` and `CENTRAL_DATABASE_URL` in `.env` in the working directory to match your installation. Percent-encode special characters in URL credentials. Existing environment variables take precedence. Never commit `.env`.
-
-**Linux download:** extract the full ZIP, then open a terminal in the `marathon-manager` folder containing `README.md` and the executable. No Rust or Cargo installation is required.
-
-```bash
-./scripts/run.sh
-```
-
-If you have the earlier ZIP without the launcher, run `./marathon-manager` directly. If extraction removed executable permissions, use `chmod +x ./marathon-manager` first.
-
-**Windows download:** run `marathon-manager.exe` from the extracted folder.
+Uncomment `LOCAL_DATABASE_URL` and `CENTRAL_DATABASE_URL` in `.env` and enter your chosen password. Percent-encode special characters in URL credentials. Run `marathon-manager.exe` from the extracted folder.
 
 **Source checkout:** run `./scripts/run.sh` from the repository root on Linux, or use Cargo directly:
 
@@ -55,7 +59,7 @@ If you have the earlier ZIP without the launcher, run `./marathon-manager` direc
 cargo run --locked --release --bin marathon-manager
 ```
 
-The app applies `migrations/local.sql` on startup, adding the new fields and chip index to existing desk records. Back up event databases before upgrading. The central database is only contacted and migrated on an explicit archive operation. A missing internet connection or unavailable archive does not prevent local timing.
+The app applies `migrations/local.sql` on startup. It only contacts and migrates the central database on explicit archive operations. A missing internet connection or unavailable archive does not prevent local timing.
 
 ## Operator path
 
@@ -79,6 +83,10 @@ The app applies `migrations/local.sql` on startup, adding the new fields and chi
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
+shellcheck -x scripts/*.sh tests/postgres/linux_setup.sh
+python3 tests/test_linux_setup.py
+python3 tests/test_linux_package.py
+pg_virtualenv -t bash tests/postgres/linux_setup.sh
 pg_virtualenv -t cargo test --locked --test local_desk -- --ignored
 pg_virtualenv -t psql -X -v ON_ERROR_STOP=1 -f tests/postgres/supabase_stubs.sql \
   -f supabase/migrations/20261225151204_live_marathon.sql -f tests/postgres/live_timing.sql

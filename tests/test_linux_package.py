@@ -25,6 +25,19 @@ class LinuxPackage(unittest.TestCase):
             app = root / "marathon-manager"
             self.assertFalse((app / "Cargo.toml").exists())
             self.assertFalse((app / ".env").exists())
+            self.assertTrue((app / "supabase/check-live-timing.sql").is_file())
+            setup = app / "scripts/setup-postgres.sh"
+            self.assertTrue(os.access(setup, os.X_OK))
+            # Observe launcher dispatch without installing anything on the host.
+            setup.write_text('#!/bin/bash\nprintf "setup: %s\\n" "$*"\n')
+            preview = subprocess.check_output(
+                [app / "scripts/run.sh", "--setup", "--dry-run"], cwd=root, text=True,
+            )
+            self.assertEqual(preview.strip(), "setup: --desktop --dry-run")
+            first = subprocess.check_output(
+                [app / "scripts/run.sh", "--setup", "--", "two words"], cwd=root, text=True,
+            )
+            self.assertEqual(first.splitlines(), ["setup: --desktop", str(app), "two words"])
             result = subprocess.check_output(
                 [app / "scripts/run.sh", "two words"], cwd=root,
                 env={"PATH": os.defpath}, text=True,

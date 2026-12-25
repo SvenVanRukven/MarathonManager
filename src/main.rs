@@ -22,12 +22,31 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn run() -> anyhow::Result<()> {
-    // Explicit environment variables take precedence over the local desk file.
-    if let Err(error) = dotenvy::from_path(".env") {
+fn load_settings(path: &std::path::Path) -> anyhow::Result<()> {
+    if let Err(error) = dotenvy::from_path(path) {
         if !error.not_found() {
-            anyhow::bail!("Kan .env niet lezen; controleer de syntaxis en toegangsrechten.");
+            anyhow::bail!(
+                "Kan {} niet lezen; controleer de syntaxis en toegangsrechten.",
+                path.display()
+            );
         }
+    }
+    Ok(())
+}
+
+fn run() -> anyhow::Result<()> {
+    // dotenvy does not replace existing values: environment > project .env >
+    // per-user Linux installer profile > defaults for existing installations.
+    load_settings(std::path::Path::new(".env"))?;
+    #[cfg(target_os = "linux")]
+    if let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
+        })
+    {
+        load_settings(&config.join("marathon-manager/postgres.env"))?;
     }
     let local_url = std::env::var("LOCAL_DATABASE_URL").unwrap_or_else(|_| {
         "postgres://marathon:marathon@127.0.0.1:5432/marathon_local".to_string()
