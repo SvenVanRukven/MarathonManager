@@ -1,24 +1,19 @@
 # MarathonManager
 
-Native Rust desktop race desk for ice speed skating, with Postgres for one event and a nationwide archive.
+Native Rust race desk for marathon speed skating on Windows and Linux. The operator works in Dutch in a desktop window (`eframe` / `egui`). Local PostgreSQL is the source of truth. The national archive and public results service are separate, optional connections.
 
-This is a desktop window (`eframe` / `egui`). It is not a browser app.
+**Building the spectator site in Bolt.new?** Start with [the Supabase setup and API contract](docs/live-timing.md). The website only needs the [TypeScript reader](bolt/liveTiming.ts) and a publishable key. [Copy this prompt into Bolt](bolt/BOLT-PROMPT.md). No website or browser server is needed for the desktop.
 
-Version 0.4 covers the first operator loop: create or load an event, manage riders, start a race, count laps from passings, finish, and store the result. An event runs against a local database and can sync riders and results to the central archive later. There is no live multi-rink view.
-
-The desk follows the RMI 1.99.7 race flow where the screenshots show it: riders keyed by relation number and bib, Kop and Peloton, laps, and a live stand. Dutch labels are used on the desk. Lap, gap, and auto-finish rules are the simple rules in [docs/race-rules.md](docs/race-rules.md). They are not official uitslag rules.
-
-Timing hardware is not required. The desk accepts simulated passings and a recorded JSON logfile. **Verbinden** on Instellingen checks whether `localhost:5403` accepts TCP, then still refuses the decoder: MYLAPS publishes the P3 protocol only through its licensed SDK. The hook is in `src/timing.rs` (`DecoderSource`).
-
-The **Live** tab shows this desk’s own stand, clock, and latest passings. It does not connect to schaatsen.nl/livemarathon.
+**Trying it without hardware?** Open **Overzicht → Oefenwedstrijd → Oefenwedstrijd aanmaken**, then **Wedstrijd → Start** and **Tijdwaarneming → Start oefensimulator · 10×**. Watch five fictional riders on **Wedstrijd** or **Live Marathon**. This creates a new local event, not an online broadcast.
 
 ## Requirements
 
-- Rust 1.100 or newer (`rust-toolchain.toml` pins 1.100.1)
-- PostgreSQL 16 (or another current Postgres)
-- A desktop session. On Linux the build needs the usual window libraries, for example `libxkbcommon-dev`, `libxcb-render0-dev`, and `libgtk-3-dev`.
+- PostgreSQL 16 and a desktop session. Use distinct databases for timing, the archive, and Supabase.
+- For source builds: Rust via rustup (`rust-toolchain.toml` pins 1.100.1), CMake, and a C/C++ compiler. On Windows use Visual Studio Build Tools with Desktop development with C++ and NASM. On Linux install the usual build and window libraries (e.g. `build-essential pkg-config cmake libxkbcommon-dev libxcb-render0-dev libgtk-3-dev`).
 
-## Postgres
+## Start the desk
+
+For local development on Ubuntu:
 
 ```bash
 sudo apt-get install postgresql postgresql-contrib
@@ -33,38 +28,40 @@ The setup script creates:
 | `marathon_local` | Event, riders, passings, laps, and results while the rink is running |
 | `marathon_central` | Nationwide rider archive keyed by Relnr., plus synced results |
 
-Default login: user `marathon`, password `marathon`, host `127.0.0.1`, port `5432`.
-
-Override with `LOCAL_DATABASE_URL` and `CENTRAL_DATABASE_URL`. See `.env.example`.
-
-## Run the race desk
+The script's defaults (`marathon`/`marathon` on `127.0.0.1:5432`) are **for local development only**. On Windows create the databases with pgAdmin or `createdb`, owned by your dedicated login. Use strong passwords. Copy `.env.example` to `.env` in the working directory and set `LOCAL_DATABASE_URL` and `CENTRAL_DATABASE_URL` to match your installation. Existing environment variables take precedence. Never commit `.env`.
 
 ```bash
-./scripts/run.sh
+cargo run --locked --release --bin marathon-manager
 ```
 
-A MarathonManager window opens. The app applies `migrations/local.sql` and `migrations/central.sql` on startup.
+Or run `./scripts/run.sh` on Linux. Prebuilt users can run the executable directly from the folder containing `.env`. The app applies `migrations/local.sql` on startup, adding the new fields and chip index to existing desk records. Back up event databases before upgrading. The central database is only contacted and migrated on an explicit archive operation. A missing internet connection or unavailable archive does not prevent local timing.
 
 ## Operator path
 
-1. **Deelnemers**: create an event, then add riders with Relnr., beennummer, naam, and transponder. **Inlezen** loads the selected event.
-2. **IJsbaan**: set planned laps and **Start bij finish**, then **Opslaan**.
-3. Press **Actief**, then **Verwerken** or **Wedstrijd** → **Begin**, then **Start**.
-4. Count laps with **Simuleer ronde**, a single transponder **Doorkomst** on Instellingen, or **Logfile inlezen**. Passings are ignored until the desk is **Actief**.
-5. Open **Live** to follow the stand, clock, and latest passings of the loaded race.
-6. **Finish**, or let auto finish close the race. The uitslag is stored in `marathon_local`.
-7. **Synchroniseer archief** copies riders and results to `marathon_central`.
+1. **Overzicht → Nieuw evenement** creates the event and first race. **Inlezen** reopens local records. The second menu selects the race within an event.
+2. **IJsbaan** sets the race distance, lap length, start line, duplicate window and finish rules. **Nieuwe wedstrijd** starts a separate race with the event's roster without erasing earlier results.
+3. **Deelnemers**: add, edit or remove entries before **Begin**. Use unique relation numbers, bibs and transponders; separate spare chips with commas. Select **Uit archief** to pull an existing rider. Already-raced riders are protected.
+4. **Wedstrijd**: switch on **Actief**, then **Begin · Verwerken → Start**. Use **Stil leggen** and **Hervatten** to pause and resume. **Gemist +1** adds a manual crossing. While paused, click a counted crossing under **Doorkomsten** to exclude or restore it.
+5. **Tijdwaarneming**: connect a supported feed, simulate laps or replay a file. **Premiebel** and **Premie vastleggen** on **Wedstrijd** record the announcement and the actual ordered bibs. See [race rules](docs/race-rules.md) for scoring boundaries.
+6. **Live Marathon** shows local results even without Supabase. Publishing is off until a signed-in operator explicitly confirms a baan. The independent service never uses a legacy third-party publisher.
+7. **Finish** or auto finish stores the results locally. **Uitslag** exports the finish table and can synchronize the completed event to **Archief**.
 
-Sample recorded passings: `samples/recorded-race.json`. Load the three demo riders with transponders `1001`, `1002`, and `1003`, set the race to 3 laps, press Begin and Start, then read the logfile. The chip `9999` is stored as an unknown transponder.
+## Timing inputs
 
-## Tests
+- **Simulator**: the supplied UTF-8 line protocol, not MYLAPS P3. Run `cargo run --locked --example decoder_sim -- 5601 0` for preloaded history or replace `0` with a playback speed. In a started race select **Simulator**, `127.0.0.1:5601` and **Verbinden**. The desk waits for `HELLO`, handles `PING`/`PONG`, requests `GETALL` on connect/reconnect and deduplicates `(race, source, decoder, id)` across restarts. `PASSING;id;chip;time_ms;hits;strength;decoder` uses milliseconds from race start. **Alle passings ophalen** requests history again. Only use the simulator with matching test riders (`T001`–`T005` for the built-in scenario).
+- **JSONL-bridge**: connect to a trusted local TCP bridge (default `127.0.0.1:5600`). Each newline-terminated UTF-8 object must include `transponder` and RFC 3339 `time` with timezone. Optional: `hits`, `strength`, `decoder`. See [sample](samples/decoder.jsonl). No offset, no raw vendor packets. The bridge must supply actual timestamps and run on a trusted network. **Test poort** tests reachability only. Port 5403 is reserved for probing; direct P3/X2 decoding is not included.
+- **Logfile inlezen**: [sample](samples/recorded-race.json) contains a separate 3-lap scenario using `1001`, `1002`, `1003`, and unknown `9999`. Start a matching new race first. Each JSON passing has exactly one of `time` or `offset_ms`. Records are processed chronologically.
+
+## Verification
 
 ```bash
-cargo test
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets
+pg_virtualenv -t cargo test --locked --test local_desk -- --ignored
+pg_virtualenv -t psql -X -v ON_ERROR_STOP=1 -f tests/postgres/supabase_stubs.sql \
+  -f supabase/migrations/20261225151204_live_marathon.sql -f tests/postgres/live_timing.sql
+cd bolt && npm ci && npm test
 ```
 
-Engine tests cover start, lap counting, duplicate passings, Kop versus Peloton, auto finish, and manual finish. Deelnemers tests cover the not-ready list and unknown transponders. They do not need Postgres.
-
-## What this version leaves out
-
-Decoder and X2 ingest, scoreboard and lap-board serial output, TrackView rink drawing, the public Live Marathon site, sprint scoring, official uitslag layout, and a live view of several rinks.
+The database tests require Debian/Ubuntu `postgresql-common` with PostgreSQL installed. They run in **throwaway clusters only**. The SQL fixture substitutes Auth identities and records broadcast arguments; never install the stubs on Supabase. The reader tests use Node 22.18+ and do not need project keys.
