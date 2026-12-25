@@ -42,6 +42,7 @@ impl Store {
     pub async fn connect(local_url: &str, central_url: &str) -> Result<Self, StoreError> {
         let local = PgPoolOptions::new()
             .max_connections(5)
+            .acquire_timeout(Duration::from_secs(5))
             .connect(local_url)
             .await?;
         let central = match PgPoolOptions::new()

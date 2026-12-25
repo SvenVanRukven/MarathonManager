@@ -1,10 +1,34 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use marathon_manager::db::Store;
 use marathon_manager::desk::Desk;
 use marathon_manager::ui::DeskApp;
 
 fn main() -> anyhow::Result<()> {
+    if let Err(error) = run() {
+        // A desktop launch may have no visible terminal. Do not include
+        // connection strings, passwords or malformed .env lines in the UI.
+        rfd::MessageDialog::new()
+            .set_title("MarathonManager")
+            .set_level(rfd::MessageLevel::Error)
+            .set_description(if error.is::<marathon_manager::db::StoreError>() {
+                "Kan de lokale database niet openen. Controleer of PostgreSQL actief is, LOCAL_DATABASE_URL klopt en het account de tabellen mag aanmaken."
+            } else {
+                "MarathonManager kan niet starten. Controleer het .env-bestand en de grafische omgeving."
+            })
+            .show();
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn run() -> anyhow::Result<()> {
     // Explicit environment variables take precedence over the local desk file.
-    let _ = dotenvy::from_path(".env");
+    if let Err(error) = dotenvy::from_path(".env") {
+        if !error.not_found() {
+            anyhow::bail!("Kan .env niet lezen; controleer de syntaxis en toegangsrechten.");
+        }
+    }
     let local_url = std::env::var("LOCAL_DATABASE_URL").unwrap_or_else(|_| {
         "postgres://marathon:marathon@127.0.0.1:5432/marathon_local".to_string()
     });

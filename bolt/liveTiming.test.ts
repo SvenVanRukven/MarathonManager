@@ -90,3 +90,36 @@ test('join, burst, reconnect and unsubscribe use the database, not broadcast pay
   assert.deepEqual(received, [1, 2, 3])
   assert.equal(removed, 1)
 })
+
+test('immediate cleanup and remount wait for the previous channel to leave', async () => {
+  const db = browser(async () => Response.json([board]))
+  const turn = () => new Promise<void>(resolve => setImmediate(resolve))
+  let joins = 0
+  let release!: () => void
+  const left = new Promise<void>(resolve => { release = resolve })
+  const api = createLiveTiming({
+    from: db.from.bind(db),
+    channel() {
+      joins++
+      return { on() { return this }, subscribe() { return this } }
+    },
+    removeChannel() { return left },
+  } as unknown as SupabaseClient)
+  let lateCallbacks = 0
+  const cleanup = api.watchVenue('testbaan', () => { lateCallbacks++ })
+  cleanup()
+  const first = api.watchVenue('testbaan', () => {})
+  await turn()
+  first()
+  const second = api.watchVenue('testbaan', () => {})
+  try {
+    await turn()
+    assert.equal(joins, 1)
+    release()
+    await turn()
+    assert.equal(joins, 2)
+    assert.equal(lateCallbacks, 0)
+  } finally {
+    second()
+  }
+})

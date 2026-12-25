@@ -28,13 +28,24 @@ The setup script creates:
 | `marathon_local` | Event, riders, passings, laps, and results while the rink is running |
 | `marathon_central` | Nationwide rider archive keyed by Relnr., plus synced results |
 
-The script's defaults (`marathon`/`marathon` on `127.0.0.1:5432`) are **for local development only**. On Windows create the databases with pgAdmin or `createdb`, owned by your dedicated login. Use strong passwords. Copy `.env.example` to `.env` in the working directory and set `LOCAL_DATABASE_URL` and `CENTRAL_DATABASE_URL` to match your installation. Existing environment variables take precedence. Never commit `.env`.
+The script's defaults (`marathon`/`marathon` on `127.0.0.1:5432`) are **for local development only**. On Windows install PostgreSQL 16 and create the databases with pgAdmin, or run the following in PowerShell with the PostgreSQL `bin` folder on `PATH` (skip any objects already created):
+
+```powershell
+createuser -U postgres --pwprompt marathon
+createdb -U postgres -O marathon marathon_local
+createdb -U postgres -O marathon marathon_central
+Copy-Item .env.example .env
+```
+
+Use strong passwords. Set `LOCAL_DATABASE_URL` and `CENTRAL_DATABASE_URL` in `.env` in the working directory to match your installation. Percent-encode special characters in URL credentials. Existing environment variables take precedence. Never commit `.env`.
+
+For a prebuilt copy, start `marathon-manager.exe` on Windows or `./marathon-manager` on Linux from that folder. To build and run from source:
 
 ```bash
 cargo run --locked --release --bin marathon-manager
 ```
 
-Or run `./scripts/run.sh` on Linux. Prebuilt users can run the executable directly from the folder containing `.env`. The app applies `migrations/local.sql` on startup, adding the new fields and chip index to existing desk records. Back up event databases before upgrading. The central database is only contacted and migrated on an explicit archive operation. A missing internet connection or unavailable archive does not prevent local timing.
+Or run `./scripts/run.sh` on Linux. The app applies `migrations/local.sql` on startup, adding the new fields and chip index to existing desk records. Back up event databases before upgrading. The central database is only contacted and migrated on an explicit archive operation. A missing internet connection or unavailable archive does not prevent local timing.
 
 ## Operator path
 

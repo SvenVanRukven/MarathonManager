@@ -70,6 +70,10 @@ function checkSlug(slug: string) {
 }
 
 export function createLiveTiming(client: SupabaseClient) {
+  // Supabase reuses channels by topic. A React Strict Mode re-mount may
+  // arrive while removeChannel is still waiting for the previous leave.
+  const leaving = new Map<string, Promise<unknown>>()
+
   async function listVenues(): Promise<Venue[]> {
     const { data, error } = await client.from('live_boards')
       .select('venue_slug,venue_name,revision,updated_at').order('venue_name')
@@ -131,22 +135,36 @@ export function createLiveTiming(client: SupabaseClient) {
     }
 
     void load()
-    const channel = client.channel(`baan:${slug}`)
-      .on('broadcast', { event: 'stand' }, refresh)
-      .subscribe(status => {
+    let channel: ReturnType<SupabaseClient['channel']> | undefined
+    async function join() {
+      try {
+        await leaving.get(slug)
         if (closed) return
-        if (status === 'SUBSCRIBED') refresh()
-        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-          onError(new Error('Liveverbinding onderbroken; de stand wordt periodiek opgehaald.'))
-        }
-      })
+        channel = client.channel(`baan:${slug}`)
+          .on('broadcast', { event: 'stand' }, refresh)
+          .subscribe(status => {
+            if (closed) return
+            if (status === 'SUBSCRIBED') refresh()
+            if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+              onError(new Error('Liveverbinding onderbroken; de stand wordt periodiek opgehaald.'))
+            }
+          })
+      } catch (error) {
+        if (!closed) onError(error)
+      }
+    }
+    void join()
     const fallback = setInterval(refresh, 15_000)
     return () => {
       if (closed) return
       closed = true
       clearInterval(fallback)
       clearTimeout(timer)
-      void client.removeChannel(channel)
+      if (channel) {
+        const done = Promise.resolve(client.removeChannel(channel)).catch(() => undefined)
+        leaving.set(slug, done)
+        void done.then(() => { if (leaving.get(slug) === done) leaving.delete(slug) })
+      }
     }
   }
 
