@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::models::{RaceRecord, RiderRecord};
+use crate::models::{racing_time, RaceRecord, RiderRecord};
 use crate::timing::IncomingPassing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -78,7 +78,7 @@ impl RiderStatus {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EngineRider {
     pub id: Uuid,
     pub relnr: String,
@@ -96,6 +96,23 @@ pub struct EngineRider {
     pub status: RiderStatus,
     pub finish_rank: Option<i32>,
     pub finish_time: Option<DateTime<Utc>>,
+}
+
+impl EngineRider {
+    /// Total riding time at this rider's finish or most recent completed lap.
+    pub fn elapsed_ms(&self, race: &RaceRecord) -> Option<i64> {
+        self.time_at_mark(race.started_at, &race.pause_times)
+    }
+
+    fn time_at_mark(
+        &self,
+        started_at: Option<DateTime<Utc>>,
+        pauses: &[DateTime<Utc>],
+    ) -> Option<i64> {
+        let start = started_at?;
+        let at = self.finish_time.or(self.lap_reached_at)?;
+        (at >= start).then(|| racing_time(start, at, pauses).num_milliseconds())
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -150,16 +167,28 @@ pub struct RaceEngine {
     pub phase: RacePhase,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
+    pub pause_times: Vec<DateTime<Utc>>,
     pub next_finish_rank: i32,
     pub riders: Vec<EngineRider>,
     pub last_counted_at: Option<DateTime<Utc>>,
 }
 
 impl RaceEngine {
-    pub fn from_records(race: &RaceRecord, riders: &[RiderRecord], race_riders: &[StoredRaceRider]) -> Self {
+    pub fn from_records(
+        race: &RaceRecord,
+        riders: &[RiderRecord],
+        race_riders: &[StoredRaceRider],
+    ) -> Self {
+        let stored_by_id: std::collections::HashMap<_, _> =
+            race_riders.iter().map(|row| (row.rider_id, row)).collect();
         let mut engine_riders = Vec::new();
         for rider in riders {
-            let stored = race_riders.iter().find(|row| row.rider_id == rider.id);
+            let stored = stored_by_id.get(&rider.id).copied();
+            // Begin snapshots the roster. Later entries for another race in
+            // this event must not appear in a previous race's standings.
+            if race.phase != "idle" && stored.is_none() {
+                continue;
+            }
             engine_riders.push(EngineRider {
                 id: rider.id,
                 relnr: rider.relnr.clone(),
@@ -192,19 +221,21 @@ impl RaceEngine {
             phase: RacePhase::parse(&race.phase),
             started_at: race.started_at,
             finished_at: race.finished_at,
+            pause_times: race.pause_times.clone(),
             next_finish_rank: race.next_finish_rank,
             riders: engine_riders,
             last_counted_at: race_riders.iter().filter_map(|s| s.last_passing_at).max(),
         }
     }
 
-    pub fn begin(&mut self, now: DateTime<Utc>) -> Result<(), EngineError> {
-        if self.phase != RacePhase::Idle && self.phase != RacePhase::Finished {
+    pub fn begin(&mut self, _now: DateTime<Utc>) -> Result<(), EngineError> {
+        if self.phase != RacePhase::Idle {
             return Err(EngineError::Invalid(
-                "Begin kan alleen vanuit rust of na een afgesloten wedstrijd".into(),
+                "Deze wedstrijd is al begonnen. Maak voor een nieuwe start een nieuwe wedstrijd."
+                    .into(),
             ));
         }
-        if self.riders.iter().filter(|r| r.signed_on && r.competition).count() == 0 {
+        if !self.riders.iter().any(|r| r.signed_on && r.competition) {
             return Err(EngineError::Invalid(
                 "Geen getekende deelnemers in de wedstrijd".into(),
             ));
@@ -212,6 +243,7 @@ impl RaceEngine {
         self.phase = RacePhase::Begun;
         self.started_at = None;
         self.finished_at = None;
+        self.pause_times.clear();
         self.next_finish_rank = 1;
         self.last_counted_at = None;
         for rider in &mut self.riders {
@@ -228,13 +260,17 @@ impl RaceEngine {
                 RiderStatus::Uitgevallen
             };
         }
-        let _ = now;
         Ok(())
     }
 
     pub fn start(&mut self, now: DateTime<Utc>) -> Result<(), EngineError> {
         match self.phase {
-            RacePhase::Begun | RacePhase::Paused => {}
+            RacePhase::Begun => self.started_at = Some(now),
+            RacePhase::Paused => {
+                if self.pause_times.len() % 2 == 1 {
+                    self.pause_times.push(self.control_time(now));
+                }
+            }
             RacePhase::Started => {
                 return Err(EngineError::Invalid("De wedstrijd loopt al".into()));
             }
@@ -243,9 +279,6 @@ impl RaceEngine {
                     "Start kan na Begin, of na Stil leggen".into(),
                 ));
             }
-        }
-        if self.started_at.is_none() {
-            self.started_at = Some(now);
         }
         self.phase = RacePhase::Started;
         for rider in &mut self.riders {
@@ -257,13 +290,26 @@ impl RaceEngine {
     }
 
     pub fn pause(&mut self) -> Result<(), EngineError> {
+        self.pause_at(Utc::now())
+    }
+
+    pub fn pause_at(&mut self, now: DateTime<Utc>) -> Result<(), EngineError> {
         if self.phase != RacePhase::Started {
             return Err(EngineError::Invalid(
                 "Stil leggen kan alleen terwijl de wedstrijd loopt".into(),
             ));
         }
+        self.pause_times.push(self.control_time(now));
         self.phase = RacePhase::Paused;
         Ok(())
+    }
+
+    /// A replay can put the latest counted crossing ahead of the PC clock.
+    /// Operator actions must not move the race behind that crossing.
+    fn control_time(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        now.max(self.started_at.unwrap_or(now))
+            .max(self.last_counted_at.unwrap_or(now))
+            .max(self.pause_times.last().copied().unwrap_or(now))
     }
 
     pub fn apply_passing(&mut self, passing: &IncomingPassing) -> PassingDecision {
@@ -282,7 +328,11 @@ impl RaceEngine {
             };
         };
 
-        if self.phase != RacePhase::Started {
+        if self.phase != RacePhase::Started
+            || self.pause_times.chunks(2).any(|pause| {
+                passing.time >= pause[0] && pause.get(1).is_none_or(|resume| passing.time < *resume)
+            })
+        {
             return PassingDecision {
                 rider_id: Some(rider_id),
                 counted: false,
@@ -302,11 +352,6 @@ impl RaceEngine {
             }
         }
 
-        // start_at_finish is stored from the IJsbaan tab. Version 1 counts every
-        // counted finish-line passing after Start as a lap, including when the
-        // box is checked. Multi-section rink timing is not in this version.
-        let _ = self.start_at_finish;
-
         let rider = self.rider(rider_id).expect("rider exists");
         if !rider.status.racing() {
             return PassingDecision {
@@ -318,8 +363,8 @@ impl RaceEngine {
         }
 
         if let Some(last) = rider.last_passing_at {
-            let delta = passing.time - last;
-            if delta < Duration::milliseconds(self.duplicate_window_ms) {
+            let delta = racing_time(last, passing.time, &self.pause_times);
+            if passing.time <= last || delta < Duration::milliseconds(self.duplicate_window_ms) {
                 return PassingDecision {
                     rider_id: Some(rider_id),
                     counted: false,
@@ -327,6 +372,20 @@ impl RaceEngine {
                     lap_after: Some(rider.laps),
                 };
             }
+        } else if !self.start_at_finish {
+            // A start away from the finish line needs a first crossing as
+            // baseline, not a lap. Persist it for deduplication and restarts.
+            self.riders
+                .iter_mut()
+                .find(|r| r.id == rider_id)
+                .unwrap()
+                .last_passing_at = Some(passing.time);
+            return PassingDecision {
+                rider_id: Some(rider_id),
+                counted: false,
+                ignore_reason: Some("startmeting".into()),
+                lap_after: Some(0),
+            };
         }
 
         self.count_lap(rider_id, passing.time);
@@ -354,13 +413,17 @@ impl RaceEngine {
                 "Deze rijder is niet meer onderweg".into(),
             ));
         }
+        let now = self.control_time(now);
         self.count_lap(rider_id, now);
         self.after_progress(now);
         Ok(())
     }
 
     pub fn finish_rider(&mut self, rider_id: Uuid, now: DateTime<Utc>) -> Result<(), EngineError> {
-        if !matches!(self.phase, RacePhase::Started | RacePhase::Paused | RacePhase::Begun) {
+        if !matches!(
+            self.phase,
+            RacePhase::Started | RacePhase::Paused | RacePhase::Begun
+        ) {
             return Err(EngineError::Invalid(
                 "Finish rijder kan tijdens de wedstrijd".into(),
             ));
@@ -371,6 +434,7 @@ impl RaceEngine {
         if !rider.status.racing() {
             return Err(EngineError::Invalid("Rijder is al gefinisht".into()));
         }
+        let now = self.control_time(now);
         self.mark_finish(rider_id, now, RiderStatus::Finish);
         self.close_if_nobody_racing(now);
         Ok(())
@@ -385,6 +449,7 @@ impl RaceEngine {
                 "Finish kan tijdens de wedstrijd".into(),
             ));
         }
+        let now = self.control_time(now);
         let mut order: Vec<Uuid> = self
             .riders
             .iter()
@@ -412,32 +477,35 @@ impl RaceEngine {
         Ok(())
     }
 
-    pub fn tick(&mut self, now: DateTime<Utc>) {
+    pub(crate) fn auto_finish_due(&self, now: DateTime<Utc>) -> bool {
         if !self.auto_finish || self.phase != RacePhase::Started {
-            return;
-        }
-        let winner_finished = self
-            .riders
-            .iter()
-            .any(|r| r.status == RiderStatus::Finish && r.laps >= self.planned_laps);
-        if !winner_finished {
-            return;
+            return false;
         }
         let Some(last) = self.last_counted_at else {
-            return;
+            return false;
         };
-        if now - last >= Duration::seconds(i64::from(self.max_interval_secs)) {
-            let ids: Vec<Uuid> = self
+        racing_time(last, now, &self.pause_times)
+            >= Duration::seconds(i64::from(self.max_interval_secs))
+            && self
                 .riders
                 .iter()
-                .filter(|r| r.status.racing())
-                .map(|r| r.id)
-                .collect();
-            for id in ids {
-                self.mark_finish(id, now, RiderStatus::Uitgevallen);
-            }
-            self.close_if_nobody_racing(now);
+                .any(|r| r.status == RiderStatus::Finish && r.laps >= self.planned_laps)
+    }
+
+    pub fn tick(&mut self, now: DateTime<Utc>) {
+        if !self.auto_finish_due(now) {
+            return;
         }
+        let ids: Vec<Uuid> = self
+            .riders
+            .iter()
+            .filter(|r| r.status.racing())
+            .map(|r| r.id)
+            .collect();
+        for id in ids {
+            self.mark_finish(id, now, RiderStatus::Uitgevallen);
+        }
+        self.close_if_nobody_racing(now);
     }
 
     pub fn counters(&self) -> Counters {
@@ -455,18 +523,14 @@ impl RaceEngine {
     }
 
     pub fn stand(&self) -> Vec<StandRow> {
-        let mut ids: Vec<Uuid> = self.riders.iter().map(|r| r.id).collect();
-        ids.sort_by(|a, b| self.compare_stand(*a, *b));
-        let leader = ids.first().copied();
-        let mut rows = Vec::new();
-        for (index, id) in ids.iter().enumerate() {
-            let rider = self.rider(*id).expect("rider");
-            let prev = if index == 0 {
-                None
-            } else {
-                self.rider(ids[index - 1])
-            };
-            let leader_rider = leader.and_then(|lid| self.rider(lid));
+        let mut order: Vec<_> = self.riders.iter().collect();
+        order.sort_by(|a, b| Self::compare_stand(a, b));
+        let leader = order.first().copied();
+        let counters = self.counters();
+        let mut rows = Vec::with_capacity(order.len());
+        let mut prev = None;
+        for (index, rider) in order.into_iter().enumerate() {
+            let gap = gap_with_pauses(leader, rider, &self.pause_times);
             rows.push(StandRow {
                 nr: index + 1,
                 rider_id: rider.id,
@@ -474,30 +538,31 @@ impl RaceEngine {
                 bib: rider.bib.clone(),
                 name: rider.name.clone(),
                 laps: rider.laps,
-                time: format_race_time(self.started_at, rider.lap_reached_at.or(rider.finish_time)),
-                group: group_label(rider, self.counters().kop, self.counters().peloton),
+                time: format_ms(self.rider_elapsed_ms(rider)),
+                group: group_label(rider, counters.kop, counters.peloton),
                 status: rider.status.as_str().to_string(),
-                voor: gap_label(leader_rider, rider),
-                kop: gap_label(leader_rider, rider),
-                interval: match prev {
-                    Some(prev_rider) => gap_label(Some(prev_rider), rider),
-                    None => String::new(),
-                },
+                voor: gap.clone(),
+                kop: gap,
+                interval: gap_with_pauses(prev, rider, &self.pause_times),
                 last_lap: format_ms(rider.last_lap_ms),
                 fastest_lap: format_ms(rider.fastest_lap_ms),
             });
+            prev = Some(rider);
         }
         rows
     }
 
+    pub(crate) fn rider_elapsed_ms(&self, rider: &EngineRider) -> Option<i64> {
+        rider.time_at_mark(self.started_at, &self.pause_times)
+    }
+
     fn count_lap(&mut self, rider_id: Uuid, at: DateTime<Utc>) {
-        let started = self.started_at;
         if let Some(rider) = self.riders.iter_mut().find(|r| r.id == rider_id) {
-            let lap_ms = match (rider.lap_reached_at, started) {
-                (Some(prev), _) => Some((at - prev).num_milliseconds()),
-                (None, Some(start)) => Some((at - start).num_milliseconds()),
-                _ => None,
-            };
+            let lap_ms = rider
+                .lap_reached_at
+                .or(rider.last_passing_at)
+                .or(self.started_at)
+                .map(|prev| racing_time(prev, at, &self.pause_times).num_milliseconds());
             rider.laps += 1;
             rider.last_lap_ms = lap_ms;
             if let Some(ms) = lap_ms {
@@ -510,7 +575,7 @@ impl RaceEngine {
             rider.lap_reached_at = Some(at);
             rider.status = RiderStatus::Onderweg;
         }
-        self.last_counted_at = Some(at);
+        self.last_counted_at = Some(self.last_counted_at.map_or(at, |last| last.max(at)));
     }
 
     fn after_progress(&mut self, now: DateTime<Utc>) {
@@ -568,12 +633,19 @@ impl RaceEngine {
     }
 
     fn close_if_nobody_racing(&mut self, now: DateTime<Utc>) {
-        if self.riders.iter().any(|r| r.status.racing() && r.signed_on && r.competition) {
+        if self
+            .riders
+            .iter()
+            .any(|r| r.status.racing() && r.signed_on && r.competition)
+        {
             return;
         }
-        if matches!(self.phase, RacePhase::Started | RacePhase::Paused | RacePhase::Begun) {
+        if matches!(
+            self.phase,
+            RacePhase::Started | RacePhase::Paused | RacePhase::Begun
+        ) {
             self.phase = RacePhase::Finished;
-            self.finished_at = Some(now);
+            self.finished_at = Some(self.control_time(now));
         }
     }
 
@@ -590,9 +662,7 @@ impl RaceEngine {
             .then_with(|| ra.bib.cmp(&rb.bib))
     }
 
-    fn compare_stand(&self, a: Uuid, b: Uuid) -> std::cmp::Ordering {
-        let ra = self.rider(a).unwrap();
-        let rb = self.rider(b).unwrap();
+    fn compare_stand(ra: &EngineRider, rb: &EngineRider) -> std::cmp::Ordering {
         stand_bucket(ra)
             .cmp(&stand_bucket(rb))
             .then_with(|| match (ra.finish_rank, rb.finish_rank) {
@@ -649,6 +719,14 @@ fn group_label(rider: &EngineRider, kop: i32, peloton: i32) -> String {
 /// Same lap: time between the moments they reached that lap.
 /// Otherwise: whole laps behind, written as `+N ronde` / `+N ronden`.
 pub fn gap_label(ahead: Option<&EngineRider>, rider: &EngineRider) -> String {
+    gap_with_pauses(ahead, rider, &[])
+}
+
+fn gap_with_pauses(
+    ahead: Option<&EngineRider>,
+    rider: &EngineRider,
+    pauses: &[DateTime<Utc>],
+) -> String {
     let Some(ahead) = ahead else {
         return String::new();
     };
@@ -657,7 +735,9 @@ pub fn gap_label(ahead: Option<&EngineRider>, rider: &EngineRider) -> String {
     }
     if ahead.laps == rider.laps {
         match (ahead.lap_reached_at, rider.lap_reached_at) {
-            (Some(a), Some(b)) if b >= a => format_gap_ms((b - a).num_milliseconds()),
+            (Some(a), Some(b)) if b >= a => {
+                format_gap_ms(racing_time(a, b, pauses).num_milliseconds())
+            }
             _ => String::new(),
         }
     } else if ahead.laps > rider.laps {
@@ -747,6 +827,7 @@ mod tests {
             phase: RacePhase::Idle,
             started_at: None,
             finished_at: None,
+            pause_times: Vec::new(),
             next_finish_rank: 1,
             riders: vec![rider("1", "1001"), rider("2", "1002"), rider("3", "1003")],
             last_counted_at: None,
@@ -801,6 +882,61 @@ mod tests {
     }
 
     #[test]
+    fn pauses_are_subtracted_from_crossing_intervals_not_earlier_laps() {
+        let mut race = engine(4);
+        let start = Utc.with_ymd_and_hms(2026, 12, 23, 18, 0, 0).unwrap();
+        let at = |seconds| start + Duration::seconds(seconds);
+        race.begin(start).unwrap();
+        race.start(start).unwrap();
+        race.apply_passing(&passing("1001", at(30)));
+        race.pause_at(at(35)).unwrap();
+        assert!(!race.apply_passing(&passing("1002", at(36))).counted);
+        race.start(at(135)).unwrap();
+        // Late decoder delivery with a timestamp inside the pause.
+        assert!(!race.apply_passing(&passing("1002", at(90))).counted);
+        assert!(race.apply_passing(&passing("1002", at(137))).counted);
+        let rows = race.stand();
+        assert_eq!(rows[0].time, "30.000");
+        assert_eq!(rows[1].time, "37.000");
+        assert_eq!(rows[1].interval, "7.000");
+
+        race.pause_at(at(140)).unwrap();
+        race.start(at(150)).unwrap();
+        race.apply_passing(&passing("1001", at(165)));
+        assert_eq!(race.riders[0].last_lap_ms, Some(25_000));
+        assert_eq!(race.riders[0].fastest_lap_ms, Some(25_000));
+        assert_eq!(race.riders[0].last_passing_at, Some(at(165)));
+        race.pause_at(at(166)).unwrap();
+        race.finish_remaining(at(200)).unwrap();
+        assert_eq!(race.rider_elapsed_ms(&race.riders[0]), Some(55_000));
+        assert_eq!(race.rider_elapsed_ms(&race.riders[1]), Some(37_000));
+        assert_eq!(race.rider_elapsed_ms(&race.riders[2]), Some(56_000));
+        assert!(race.begin(at(201)).is_err());
+    }
+
+    #[test]
+    fn maximum_interval_uses_active_time_after_the_winner() {
+        let mut race = engine(1);
+        race.laps_behind = 2;
+        let start = Utc.with_ymd_and_hms(2026, 12, 23, 18, 0, 0).unwrap();
+        let at = |seconds| start + Duration::seconds(seconds);
+        race.begin(start).unwrap();
+        race.start(start).unwrap();
+        race.apply_passing(&passing("1001", at(30)));
+        race.pause_at(at(34)).unwrap();
+        race.tick(at(130));
+        assert_eq!(race.phase, RacePhase::Paused);
+        race.start(at(134)).unwrap();
+        race.tick(at(139));
+        assert_eq!(race.phase, RacePhase::Started);
+        race.tick(at(140));
+        assert_eq!(race.phase, RacePhase::Finished);
+        assert_eq!(race.rider_elapsed_ms(&race.riders[0]), Some(30_000));
+        assert_eq!(race.riders[1].status, RiderStatus::Uitgevallen);
+        assert_eq!(race.rider_elapsed_ms(&race.riders[1]), Some(40_000));
+    }
+
+    #[test]
     fn kop_moves_ahead_of_peloton() {
         let mut race = engine(5);
         let t0 = Utc.with_ymd_and_hms(2026, 12, 23, 18, 0, 0).unwrap();
@@ -843,8 +979,22 @@ mod tests {
         race.apply_passing(&passing("1002", t0 + Duration::seconds(30)));
         race.apply_passing(&passing("1001", t0 + Duration::seconds(31)));
         race.finish_remaining(t0 + Duration::seconds(40)).unwrap();
-        assert_eq!(race.riders.iter().find(|r| r.bib == "2").unwrap().finish_rank, Some(1));
-        assert_eq!(race.riders.iter().find(|r| r.bib == "1").unwrap().finish_rank, Some(2));
+        assert_eq!(
+            race.riders
+                .iter()
+                .find(|r| r.bib == "2")
+                .unwrap()
+                .finish_rank,
+            Some(1)
+        );
+        assert_eq!(
+            race.riders
+                .iter()
+                .find(|r| r.bib == "1")
+                .unwrap()
+                .finish_rank,
+            Some(2)
+        );
         assert_eq!(race.phase, RacePhase::Finished);
     }
 }

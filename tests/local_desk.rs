@@ -1,0 +1,390 @@
+//! Run with `pg_virtualenv -t cargo test --test local_desk -- --ignored`.
+//! Never read the application's database URLs. Each test uses fresh databases
+//! in the throwaway local cluster, including for the archive.
+
+use anyhow::{ensure, Result};
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use marathon_manager::db::Store;
+use marathon_manager::desk::Desk;
+use marathon_manager::engine::RaceEngine;
+use marathon_manager::models::{NewEvent, NewRider, PassingInput, RaceSettingsPatch, RiderPatch};
+use serde_json::json;
+use sqlx::{Connection, PgConnection};
+use uuid::Uuid;
+
+async fn databases() -> Result<(String, String)> {
+    let root = std::env::var("PG_CLUSTER_CONF_ROOT").unwrap_or_default();
+    ensure!(root.contains("pg_virtualenv."), "use pg_virtualenv -t");
+    let port: u16 = std::env::var("PGPORT")?.parse()?;
+    let url = format!("postgres://127.0.0.1:{port}");
+    let mut admin = PgConnection::connect(&format!("{url}/postgres")).await?;
+    let id = Uuid::new_v4().simple();
+    for prefix in ["desk", "archive"] {
+        sqlx::query(&format!("CREATE DATABASE {prefix}_{id}"))
+            .execute(&mut admin)
+            .await?;
+    }
+    Ok((format!("{url}/desk_{id}"), format!("{url}/archive_{id}")))
+}
+
+fn event(laps: i32) -> NewEvent {
+    NewEvent {
+        name: "Test".into(),
+        venue: "IJsbaan".into(),
+        event_date: None,
+        planned_laps: laps,
+        race_name: "Serie 1".into(),
+    }
+}
+
+fn rider(n: i32) -> NewRider {
+    NewRider {
+        relnr: format!("R{n}"),
+        bib: n.to_string(),
+        name: format!("Rijder {n}"),
+        club: String::new(),
+        transponder: Some((1000 + n).to_string()),
+        signed_on: true,
+        competition: true,
+    }
+}
+
+async fn desk(laps: i32, entries: i32) -> Result<Desk> {
+    let (local, archive) = databases().await?;
+    let store = Store::connect(&local, &archive).await?;
+    store.migrate().await?;
+    let mut desk = Desk::new(store);
+    desk.create_event(event(laps)).await?;
+    for n in 1..=entries {
+        desk.add_rider(rider(n)).await?;
+    }
+    desk.set_active(true);
+    Ok(desk)
+}
+
+fn passing(time: DateTime<Utc>) -> PassingInput {
+    PassingInput {
+        transponder: "1001".into(),
+        time: Some(time),
+        offset_ms: None,
+        hits: 10,
+        strength: 72,
+        decoder: "bridge".into(),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable pg_virtualenv cluster"]
+async fn unavailable_or_invalid_archive_does_not_block_startup_or_timing() -> Result<()> {
+    let (local, archive) = databases().await?;
+    for url in [format!("{archive}_missing"), "bad URL".into()] {
+        let store = Store::connect(&local, &url).await?;
+        store.migrate().await?;
+        let mut desk = Desk::new(store);
+        assert!(!desk.tick_auto_finish().await?);
+        assert!(desk.view().await?.central_riders.is_empty());
+        assert!(desk.refresh_archive().await.is_err());
+        desk.create_event(event(1)).await?;
+        desk.add_rider(rider(1)).await?;
+        desk.set_active(true);
+        desk.process_race().await?;
+        desk.start().await?;
+        desk.simulate_passing("1001").await?;
+        assert_eq!(desk.view().await?.results.len(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable pg_virtualenv cluster"]
+async fn replay_and_new_race_keep_previous_results_and_archive_is_explicit() -> Result<()> {
+    let mut desk = desk(3, 3).await?;
+    desk.begin().await?;
+    desk.start().await?;
+    desk.replay_log(serde_json::from_str(include_str!(
+        "../samples/recorded-race.json"
+    ))?)
+    .await?;
+    let first = desk.view().await?;
+    let race = first.race.unwrap();
+    assert_eq!(first.clock, "1:33.000");
+    assert_eq!(first.results[0].time_ms, Some(93_000));
+    assert_eq!(first.passings.len(), 9);
+    assert_eq!(first.unknown_transponders[0].transponder, "9999");
+    assert_eq!(
+        first
+            .race_events
+            .iter()
+            .filter(|e| e.event_type == "Auto finish")
+            .count(),
+        1
+    );
+    assert_eq!(desk.store.central.size(), 0);
+    assert!(desk.begin().await.is_err());
+    assert!(desk.store.clear_race_progress(race.id).await.is_err());
+    assert_eq!(desk.sync().await?.results, 3);
+    assert!(desk.view().await?.central_results.is_empty());
+    desk.refresh_archive().await?;
+    assert_eq!(desk.view().await?.central_results.len(), 3);
+
+    assert!(desk.add_race(" serie 1 ".into(), 1).await.is_err());
+    assert!(desk.add_race(" ".into(), 1).await.is_err());
+    assert!(desk.add_race("Serie 2".into(), 0).await.is_err());
+    desk.add_race(" Serie 2 ".into(), 1).await?;
+    let second = desk.view().await?;
+    assert_eq!(second.race.unwrap().name, "Serie 2");
+    assert_eq!(second.riders.len(), 3);
+    assert!(second.results.is_empty());
+    assert!(second.event.unwrap().synced_at.is_none());
+    let id = first.riders[0].id;
+    assert!(desk.delete_rider(id).await.is_err());
+    assert!(desk
+        .update_rider(
+            id,
+            RiderPatch {
+                bib: Some("8".into()),
+                ..Default::default()
+            }
+        )
+        .await
+        .is_err());
+    desk.add_rider(rider(4)).await?;
+    desk.begin().await?;
+    desk.start().await?;
+    desk.finish().await?;
+    assert_eq!(desk.sync().await?.results, 7);
+    desk.refresh_archive().await?;
+    desk.create_event(event(1)).await?;
+    desk.pull_rider("R1", "11", None).await?;
+    assert_eq!(desk.view().await?.riders[0].name, "Rijder 1");
+    desk.store.central.close().await;
+    assert!(desk.refresh_archive().await.is_err());
+    desk.load_race(race.event_id, race.id).await?;
+    let previous = desk.view().await?;
+    assert_eq!(previous.riders.len(), 3);
+    assert_eq!(previous.results[0].id, first.results[0].id);
+    assert_eq!(previous.central_results.len(), 7);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable pg_virtualenv cluster"]
+async fn roster_settings_decoder_and_ordered_sprints_are_race_scoped() -> Result<()> {
+    let mut desk = desk(3, 3).await?;
+    let view = desk.view().await?;
+    let race = view.race.unwrap();
+    assert_eq!(race.lap_length_m, 400);
+    let id = view.riders[0].id;
+    desk.create_event(event(1)).await?;
+    let other = desk.view().await?.event.unwrap();
+    assert!(desk.update_rider(id, RiderPatch::default()).await.is_err());
+    assert!(desk.delete_rider(id).await.is_err());
+    assert!(desk.load_race(other.id, race.id).await.is_err());
+    desk.load_race(race.event_id, race.id).await?;
+    for invalid in [
+        json!({"name":" "}),
+        json!({"planned_laps":0}),
+        json!({"lap_length_m":0}),
+        json!({"auto_finish_laps_behind":0}),
+        json!({"auto_finish_max_interval_secs":0}),
+        json!({"duplicate_window_ms":-1}),
+    ] {
+        assert!(desk
+            .update_settings(serde_json::from_value(invalid)?)
+            .await
+            .is_err());
+    }
+    desk.update_settings(RaceSettingsPatch {
+        lap_length_m: Some(333),
+        ..Default::default()
+    })
+    .await?;
+    for invalid in [
+        json!({"relnr":" "}),
+        json!({"name":" "}),
+        json!({"bib":" "}),
+        json!({"transponder":"1002"}),
+    ] {
+        assert!(desk
+            .update_rider(id, serde_json::from_value(invalid)?)
+            .await
+            .is_err());
+    }
+    desk.update_rider(
+        id,
+        RiderPatch {
+            bib: Some(" A,1 ".into()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    desk.update_rider(
+        view.riders[2].id,
+        RiderPatch {
+            signed_on: Some(false),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert!(desk.record_sprint(vec!["2".into()]).await.is_err());
+    desk.begin().await?;
+    desk.start().await?;
+    assert!(desk.delete_rider(id).await.is_err());
+    let start = desk.view().await?.race.unwrap().started_at.unwrap();
+    let input = passing(start + Duration::seconds(30));
+    assert!(desk
+        .decoder_passing(PassingInput {
+            time: None,
+            ..input.clone()
+        })
+        .await
+        .is_err());
+    assert!(desk
+        .decoder_passing(PassingInput {
+            offset_ms: Some(0),
+            ..input.clone()
+        })
+        .await
+        .is_err());
+    desk.decoder_passing(input).await?;
+    for invalid in [
+        vec![],
+        vec!["2", " 2 "],
+        vec!["3"],
+        vec!["99"],
+        vec!["2"; 11],
+    ] {
+        assert!(desk
+            .record_sprint(invalid.into_iter().map(str::to_owned).collect())
+            .await
+            .is_err());
+    }
+    desk.record_sprint(vec![" 2 ".into(), "A,1".into()]).await?;
+    desk.finish_rider(id).await?;
+    assert!(desk.record_sprint(vec!["A,1".into()]).await.is_err());
+    desk.record_sprint(vec!["2".into()]).await?;
+    desk.load_event(race.event_id).await?;
+    let saved = desk.view().await?;
+    assert_eq!(saved.race.unwrap().lap_length_m, 333);
+    assert_eq!(saved.passings.len(), 1);
+    assert_eq!(saved.passings[0].source, "decoder");
+    assert_eq!(saved.sprints.len(), 2);
+    assert_eq!(saved.sprints[0].lap, 1);
+    assert_eq!(saved.sprints[0].bibs, ["2", "A,1"]);
+    assert_eq!(saved.sprints[1].round, 2);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable pg_virtualenv cluster"]
+async fn paused_reload_and_failed_finish_leave_both_clock_and_engine_intact() -> Result<()> {
+    let mut desk = desk(2, 1).await?;
+    let view = desk.view().await?;
+    let race = view.race.unwrap();
+    let mut engine = RaceEngine::from_records(&race, &view.riders, &[]);
+    let t0 = Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap();
+    engine.begin(t0)?;
+    engine.start(t0)?;
+    engine.pause_at(t0 + Duration::seconds(10))?;
+    desk.store.save_engine(&engine).await?;
+    desk.store.migrate().await?;
+    desk.load_event(race.event_id).await?;
+    assert_eq!(desk.view().await?.clock, "10.000");
+    desk.start().await?;
+    let resume = desk.view().await?.race.unwrap().pause_times[1];
+    let lap = resume + Duration::seconds(20);
+    desk.decoder_passing(passing(lap)).await?;
+    desk.pause().await?;
+    desk.load_event(race.event_id).await?;
+    assert_eq!(desk.view().await?.clock, "30.000");
+    desk.start().await?;
+    assert_eq!(desk.view().await?.clock, "30.000");
+
+    // Fail the last step of a counted passing. Retrying it must count exactly
+    // once, including the finish, without needing to reload first.
+    sqlx::query("ALTER TABLE results ADD CONSTRAINT reject_finish CHECK (false)")
+        .execute(&desk.store.local)
+        .await?;
+    let finish = passing(lap + Duration::seconds(25));
+    assert!(desk.decoder_passing(finish.clone()).await.is_err());
+    let failed = desk.view().await?;
+    assert_eq!(failed.phase, "started");
+    assert_eq!(failed.race_riders[0].laps, 1);
+    assert_eq!(failed.passings.len(), 1);
+    assert!(failed.results.is_empty());
+    sqlx::query("ALTER TABLE results DROP CONSTRAINT reject_finish")
+        .execute(&desk.store.local)
+        .await?;
+    desk.decoder_passing(finish).await?;
+    desk.load_event(race.event_id).await?;
+    let saved = desk.view().await?;
+    let race = saved.race.unwrap();
+    assert_eq!(race.elapsed_ms(Utc::now()), 55_000);
+    assert_eq!(saved.race_riders[0].elapsed_ms(&race), Some(55_000));
+    assert_eq!(saved.race_riders[0].last_lap_ms, Some(25_000));
+    assert_eq!(saved.results[0].time_ms, Some(55_000));
+    assert_eq!(saved.passings.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable pg_virtualenv cluster"]
+async fn timeout_poll_commits_exactly_once() -> Result<()> {
+    let mut desk = desk(1, 2).await?;
+    let view = desk.view().await?;
+    let race = view.race.unwrap();
+    let mut engine = RaceEngine::from_records(&race, &view.riders, &[]);
+    let start = Utc::now() - Duration::minutes(2);
+    engine.laps_behind = 2;
+    engine.begin(start)?;
+    engine.start(start)?;
+    desk.store.save_engine(&engine).await?;
+    desk.load_event(race.event_id).await?;
+    assert!(!desk.tick_auto_finish().await?);
+    desk.decoder_passing(passing(start + Duration::seconds(30)))
+        .await?;
+    assert!(desk.tick_auto_finish().await?);
+    assert!(!desk.tick_auto_finish().await?);
+    desk.load_event(race.event_id).await?;
+    assert_eq!(desk.view().await?.results[1].status, "uitgevallen");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable pg_virtualenv cluster"]
+async fn ordinary_passing_writes_only_changed_riders_and_view_keeps_old_unknowns() -> Result<()> {
+    let mut desk = desk(3, 2).await?;
+    desk.begin().await?;
+    desk.start().await?;
+    let view = desk.view().await?;
+    let race = view.race.unwrap();
+    let pool = desk.store.local.clone();
+    let untouched_version = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT xmin::text FROM race_riders WHERE race_id = $1 AND rider_id = $2",
+        )
+        .bind(race.id)
+        .bind(view.riders[1].id)
+        .fetch_one(&pool)
+    };
+    let before = untouched_version().await?;
+    desk.simulate_passing("unknown").await?;
+    desk.simulate_passing("1001").await?;
+    assert_eq!(untouched_version().await?, before);
+    sqlx::query(
+        "INSERT INTO passings (race_id, rider_id, transponder, passed_at, source)
+         SELECT $1, $2, '1001', now() + n * interval '1 second', 'recorded'
+         FROM generate_series(1, 201) AS n",
+    )
+    .bind(race.id)
+    .bind(view.riders[0].id)
+    .execute(&pool)
+    .await?;
+    let refreshed = desk.view().await?;
+    assert_eq!(refreshed.passings.len(), 200);
+    assert!(refreshed.passings.iter().all(|p| p.bib == "1"));
+    assert_eq!(refreshed.unknown_transponders.len(), 1);
+    assert_eq!(refreshed.unknown_chips[0].transponder, "unknown");
+    assert_eq!(desk.store.list_passings(race.id).await?.len(), 203);
+    Ok(())
+}

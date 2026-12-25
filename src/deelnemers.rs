@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use chrono_tz::Europe::Amsterdam;
 
 use crate::engine::{format_gap_ms, EngineRider, StandRow};
 use crate::models::{PassingRecord, RiderRecord};
@@ -66,7 +67,7 @@ pub fn not_ready_rows(riders: &[RiderRecord], race_riders: &[EngineRider]) -> Ve
     rows
 }
 
-/// One row per unmatched transponder. Time, hits, and strength come from the latest passing.
+/// One row per unmatched transponder: total hits, last time and signal strength.
 pub fn unknown_chip_rows(
     passings: &[PassingRecord],
     other_event_chips: &HashSet<String>,
@@ -92,7 +93,7 @@ pub fn unknown_chip_rows(
         .into_iter()
         .map(|(transponder, passing)| UnknownChipRow {
             in_other_race: other_event_chips.contains(&transponder),
-            time: passing.passed_at.format("%H:%M:%S").to_string(),
+            time: format_seen(Some(passing.passed_at)),
             hits: hits.get(&transponder).copied().unwrap_or(passing.hits),
             strength: passing.strength,
             transponder,
@@ -171,8 +172,12 @@ pub fn ja_nee(value: bool) -> &'static str {
 }
 
 fn format_seen(at: Option<DateTime<Utc>>) -> String {
-    at.map(|time| time.format("%H:%M:%S").to_string())
-        .unwrap_or_default()
+    at.map(|time| {
+        time.with_timezone(&Amsterdam)
+            .format("%H:%M:%S")
+            .to_string()
+    })
+    .unwrap_or_default()
 }
 
 fn format_optional_ms(ms: Option<i64>) -> String {
@@ -228,8 +233,12 @@ mod tests {
         let race = vec![live(unseen.id, false), live(seen.id, true)];
         let rows = not_ready_rows(&[unsigned.clone(), unseen.clone(), seen], &race);
         assert_eq!(rows.len(), 2);
-        assert!(rows.iter().any(|row| row.bib == unsigned.bib && !row.signed_on));
-        assert!(rows.iter().any(|row| row.relnr == unseen.relnr && row.last_seen.is_empty()));
+        assert!(rows
+            .iter()
+            .any(|row| row.bib == unsigned.bib && !row.signed_on));
+        assert!(rows
+            .iter()
+            .any(|row| row.relnr == unseen.relnr && row.last_seen.is_empty()));
     }
 
     #[test]

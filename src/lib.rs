@@ -2,6 +2,8 @@ pub mod db;
 pub mod deelnemers;
 pub mod desk;
 pub mod engine;
+pub mod live;
 pub mod models;
+pub mod simulator;
 pub mod timing;
 pub mod ui;

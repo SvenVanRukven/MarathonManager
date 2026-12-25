@@ -43,6 +43,13 @@ CREATE TABLE IF NOT EXISTS races (
     next_finish_rank INTEGER NOT NULL DEFAULT 1
 );
 
+ALTER TABLE races
+    ADD COLUMN IF NOT EXISTS lap_length_m INTEGER NOT NULL DEFAULT 400 CHECK (lap_length_m > 0),
+    ADD COLUMN IF NOT EXISTS pause_times TIMESTAMPTZ[] NOT NULL DEFAULT '{}';
+
+CREATE UNIQUE INDEX IF NOT EXISTS races_event_name
+    ON races (event_id, lower(btrim(name)));
+
 CREATE TABLE IF NOT EXISTS race_riders (
     race_id UUID NOT NULL REFERENCES races(id) ON DELETE CASCADE,
     rider_id UUID NOT NULL REFERENCES riders(id) ON DELETE CASCADE,
@@ -56,6 +63,8 @@ CREATE TABLE IF NOT EXISTS race_riders (
     finish_time TIMESTAMPTZ,
     PRIMARY KEY (race_id, rider_id)
 );
+
+CREATE INDEX IF NOT EXISTS race_riders_rider ON race_riders (rider_id);
 
 CREATE TABLE IF NOT EXISTS passings (
     id BIGSERIAL PRIMARY KEY,
@@ -72,7 +81,14 @@ CREATE TABLE IF NOT EXISTS passings (
     lap_after INTEGER
 );
 
+-- Simulator sequence numbers are unsigned 64 bit values, scoped to the
+-- source and race. Manual detections and legacy rows have no sequence.
+ALTER TABLE passings ADD COLUMN IF NOT EXISTS external_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS passings_external_id
+    ON passings (race_id, source, decoder, external_id) WHERE external_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS passings_race_time ON passings (race_id, passed_at, id);
+CREATE INDEX IF NOT EXISTS passings_rider ON passings (rider_id) WHERE rider_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS passings_unknown_race ON passings (race_id) WHERE rider_id IS NULL;
 
 CREATE TABLE IF NOT EXISTS race_events (
     id BIGSERIAL PRIMARY KEY,
@@ -83,6 +99,21 @@ CREATE TABLE IF NOT EXISTS race_events (
     group_nr INTEGER NOT NULL DEFAULT 0,
     note TEXT NOT NULL DEFAULT ''
 );
+
+CREATE INDEX IF NOT EXISTS race_events_race_id ON race_events (race_id, id);
+
+-- Older desks only recorded pauses in the event log. The first Start starts
+-- the race; subsequent Starts are resumes. Never replace a saved clock.
+UPDATE races r
+SET pause_times = ARRAY(
+    SELECT e.at FROM race_events e
+    WHERE e.race_id = r.id AND e.event_type IN ('Start', 'Stil leggen')
+    ORDER BY e.id OFFSET 1
+)
+WHERE cardinality(r.pause_times) = 0
+  AND EXISTS (
+      SELECT 1 FROM race_events e WHERE e.race_id = r.id AND e.event_type = 'Stil leggen'
+  );
 
 CREATE TABLE IF NOT EXISTS results (
     id UUID PRIMARY KEY,
@@ -97,3 +128,5 @@ CREATE TABLE IF NOT EXISTS results (
     interval TEXT NOT NULL DEFAULT '',
     UNIQUE (race_id, rider_id)
 );
+
+CREATE INDEX IF NOT EXISTS results_rider ON results (rider_id);

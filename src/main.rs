@@ -3,6 +3,8 @@ use marathon_manager::desk::Desk;
 use marathon_manager::ui::DeskApp;
 
 fn main() -> anyhow::Result<()> {
+    // Explicit environment variables take precedence over the local desk file.
+    let _ = dotenvy::from_path(".env");
     let local_url = std::env::var("LOCAL_DATABASE_URL").unwrap_or_else(|_| {
         "postgres://marathon:marathon@127.0.0.1:5432/marathon_local".to_string()
     });
@@ -19,8 +21,8 @@ fn main() -> anyhow::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1680.0, 960.0])
-            .with_min_inner_size([1280.0, 760.0])
+            .with_inner_size([1480.0, 920.0])
+            .with_min_inner_size([1120.0, 700.0])
             .with_title("MarathonManager"),
         ..Default::default()
     };
