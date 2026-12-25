@@ -91,7 +91,7 @@ impl Board {
             Profile::Stand | Profile::DwdRuntime => {}
         }
 
-        let seconds = view.elapsed_ms(Utc::now()) / 1000;
+        let seconds = view.displayed_elapsed_ms(Utc::now()) / 1000;
         let hours = seconds / 3600;
         let clock = format!("{hours:02}:{:02}:{:02}", seconds / 60 % 60, seconds % 60);
         if self.profile == Profile::DwdRuntime {

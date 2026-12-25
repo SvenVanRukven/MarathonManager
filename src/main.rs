@@ -66,7 +66,7 @@ fn run() -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1480.0, 920.0])
             .with_min_inner_size([1120.0, 700.0])
-            .with_title("MarathonManager"),
+            .with_title(concat!("MarathonManager ", env!("CARGO_PKG_VERSION"))),
         ..Default::default()
     };
 

@@ -16,6 +16,14 @@ Gebruik een door [AMM Converter ondersteunde decoder](https://www.ammconverter.e
 - **Verbonden** bevestigt de WebSocket, niet de verbinding tussen converter en decoder. De desk verwerkt [PASSING-berichten](https://www.ammconverter.eu/docs/decoders/amb/) met `transponder` (anders `tran_code`), een absolute `utc_time` of `rtc_time` met tijdzone, en optioneel `decoder_id`, `hits` en `strength`. Gebruik dezelfde chipnotatie bij **Deelnemers**. Een bericht mag maximaal 4096 bytes zijn.
 - De desk leest geen ruwe P3-pakketten. De afzonderlijke **JSONL-bridge** blijft bruikbaar voor eigen apparatuur met [dit formaat](../samples/decoder.jsonl). Verbind nooit de bridge- of simulatorinvoer met een ruwe decoderpoort.
 
+## RACE RESULT Ubidium
+
+Kies **Ubidium** en vul het IP-adres of de hostnaam van het apparaat, de gRPC-poort (standaard `443`) en het eigen apparaat-ID (bijvoorbeeld `U-40153`) in. De desk gebruikt [ubidium-rs](https://crates.io/crates/ubidium-rs) en controleert het TLS-certificaat met het apparaat-ID en de RACE RESULT-certificaatautoriteit. Er is geen AMM Converter of MYLAPS SDK nodig.
+
+- Kies de **Finishingang** met de exacte naam van de ingang (`src.input`) of geef een **Actieve lus-ID** op. Vul beide alleen in als beide moeten overeenkomen. Passieve transponders hebben geen actieve lus: vul daarvoor alleen de finishingang in.
+- Gebruik `transponder.id` bij **Deelnemers**. De desk verwerkt de UTC-tijd van de [passage](https://www.raceresult.com/en/support/kb?id=33069), niet het tijdstip van ontvangst. Een markering telt nooit als ronde. Herhaalde meldingen met hetzelfde apparaat-ID en passage-ID tellen maar één keer in de wedstrijd.
+- **Verbinden** opent uitsluitend een abonnement op nieuwe metingen. De desk bedient geen knoppen van het apparaat, maakt geen nieuw bestand en wijzigt geen instellingen of tijden. Bij een onderbreking moet je metingen uit de ontbrekende periode afzonderlijk controleren.
+
 ## MYLAPS X2 Server via de eigen SDK-installatie
 
 De desktop bevat geen MYLAPS-bibliotheken. Voor deze ingang heb je een [geautoriseerde MYLAPS SDK](https://help.mylaps.com/s/article/Where-can-I-find-the-X2-SDK?language=en_US), een X2-serveraccount met leestoegang tot passings en het nummer van de finishlus nodig. Een Supabase-account is hiervoor niet bruikbaar.

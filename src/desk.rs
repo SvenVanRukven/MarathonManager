@@ -49,6 +49,9 @@ pub struct DeskView {
     pub phase: String,
     pub counters: CountersView,
     pub clock: String,
+    /// One presentation sample for the screen and serial displays. Never used
+    /// in scoring, the archive, passings or the published race snapshot.
+    pub display_ms: Option<i64>,
     pub riders: Vec<RiderRecord>,
     pub race_riders: Vec<crate::engine::EngineRider>,
     pub stand: Vec<StandRow>,
@@ -69,6 +72,10 @@ pub struct DeskView {
 }
 
 impl DeskView {
+    pub(crate) fn displayed_elapsed_ms(&self, now: DateTime<Utc>) -> i64 {
+        self.display_ms.unwrap_or_else(|| self.elapsed_ms(now))
+    }
+
     /// Replays and accelerated practice runs can be ahead of the wall clock.
     /// A race clock cannot be behind the last measured crossing.
     pub fn elapsed_ms(&self, now: DateTime<Utc>) -> i64 {
@@ -267,6 +274,7 @@ impl Desk {
                 ronden_te_gaan: counters.ronden_te_gaan,
             },
             clock,
+            display_ms: None,
             riders,
             race_riders: loaded.engine.riders.clone(),
             stand,
@@ -501,14 +509,25 @@ impl Desk {
     }
 
     pub async fn decoder_passing(&mut self, input: PassingInput) -> Result<(), DeskError> {
+        self.decoder_reading(input, None).await
+    }
+
+    pub async fn decoder_reading(
+        &mut self,
+        input: PassingInput,
+        passing_id: Option<u64>,
+    ) -> Result<(), DeskError> {
         let (Some(at), None) = (input.time, input.offset_ms) else {
             return Err(DeskError::Message(
                 "Decoder vereist een tijdstip zonder offset_ms".into(),
             ));
         };
-        // The unique index already scopes this to the race, source and decoder
-        // (finish loop for X2). Resends can arrive with a different device ID.
-        let key = format!("{}:{}", at.timestamp_micros(), input.transponder.trim());
+        // Ubidium IDs are unique per device. An X2 resend can have a different
+        // sequence number, so use the loop, UTC instant and chip instead.
+        let key = match passing_id {
+            Some(id) => format!("id:{id}"),
+            None => format!("{}:{}", at.timestamp_micros(), input.transponder.trim()),
+        };
         self.apply_passing_with_id(input, PassingSourceKind::Decoder, Some(&key))
             .await
     }

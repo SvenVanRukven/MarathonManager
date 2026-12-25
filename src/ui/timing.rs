@@ -1,7 +1,7 @@
 use super::*;
 use crate::models::RecordedLog;
 use crate::simulator::{self, DecoderClient, DecoderConfig, Scenario, SimDecoder};
-use crate::timing::{DecoderEvent, DecoderFeed, DecoderSource, X2Source};
+use crate::timing::{DecoderEvent, DecoderFeed, DecoderSource, UbidiumSource, X2Source};
 use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot};
 
@@ -10,6 +10,7 @@ enum Mode {
     Simulator,
     JsonLines,
     Ammc,
+    Ubidium,
     X2,
 }
 
@@ -18,7 +19,7 @@ enum Feed {
     Simulator {
         handle: simulator::DecoderHandle,
         events: mpsc::Receiver<simulator::DecoderEvent>,
-        _server: Option<simulator::SimDecoderHandle>,
+        server: Option<simulator::SimDecoderHandle>,
     },
 }
 
@@ -27,6 +28,9 @@ pub(super) struct Timing {
     host: String,
     port: String,
     ammc_loop: String,
+    ubidium_id: String,
+    ubidium_input: String,
+    ubidium_loop: String,
     x2: X2Settings,
     chip: String,
     feed: Option<Feed>,
@@ -107,6 +111,9 @@ impl Default for Timing {
             host: "127.0.0.1".into(),
             port: DecoderConfig::default().port.to_string(),
             ammc_loop: String::new(),
+            ubidium_id: String::new(),
+            ubidium_input: String::new(),
+            ubidium_loop: String::new(),
             x2: X2Settings::default(),
             chip: String::new(),
             feed: None,
@@ -126,11 +133,20 @@ impl Timing {
     pub fn connected(&self) -> bool {
         self.connected
     }
+    pub fn playback_ms(&self) -> Option<i64> {
+        match &self.feed {
+            Some(Feed::Simulator {
+                server: Some(server),
+                ..
+            }) => server.playback_ms(),
+            _ => None,
+        }
+    }
     pub fn badge(&self) -> &'static str {
         if matches!(
             &self.feed,
             Some(Feed::Simulator {
-                _server: Some(_),
+                server: Some(_),
                 ..
             })
         ) {
@@ -169,6 +185,24 @@ impl Timing {
         let endpoint = || self.endpoint().ok_or("Vul een host en geldige poort in.");
         let feed = match self.mode {
             Mode::X2 => Feed::Bridge(self.x2.connect(runtime)?),
+            Mode::Ubidium => {
+                let active_loop = self.ubidium_loop.trim();
+                let source = UbidiumSource {
+                    endpoint: endpoint()?,
+                    device_id: self.ubidium_id.clone(),
+                    finish_input: self.ubidium_input.clone(),
+                    active_loop: if active_loop.is_empty() {
+                        None
+                    } else {
+                        Some(
+                            active_loop
+                                .parse()
+                                .map_err(|_| "Vul een numeriek lus-ID in.")?,
+                        )
+                    },
+                };
+                Feed::Bridge(source.connect(runtime.handle())?)
+            }
             Mode::Simulator => {
                 let source = if demo {
                     DecoderSource::default()
@@ -220,7 +254,7 @@ impl Timing {
         Ok(Feed::Simulator {
             handle,
             events,
-            _server: server,
+            server,
         })
     }
 }
@@ -249,6 +283,7 @@ impl DeskApp {
                         self.timing.connected = true;
                         self.timing.detail = match self.timing.mode {
                             Mode::Ammc => "AMMC-WebSocket verbonden · wacht op doorkomsten",
+                            Mode::Ubidium => "Ubidium verbonden via TLS · wacht op doorkomsten",
                             Mode::X2 => "X2 aangemeld · abonnement op doorkomsten actief",
                             _ => "TCP verbonden · wacht op JSONL-doorkomsten",
                         }
@@ -259,6 +294,9 @@ impl DeskApp {
                     Ok(DecoderEvent::Passing(p)) => {
                         self.runtime.block_on(self.desk.decoder_passing(p))
                     }
+                    Ok(DecoderEvent::NumberedPassing { input, id }) => self
+                        .runtime
+                        .block_on(self.desk.decoder_reading(input, Some(id))),
                     Ok(DecoderEvent::Closed(reason)) => {
                         self.timing.disconnect();
                         self.timing.detail = reason;
@@ -386,6 +424,7 @@ impl DeskApp {
                             (Mode::Simulator, "Simulator", 5601),
                             (Mode::JsonLines, "JSONL-bridge", 5600),
                             (Mode::Ammc, "AMB · AMMC", 9000),
+                            (Mode::Ubidium, "Ubidium", ubidium::DEFAULT_PORT),
                             (Mode::X2, "X2 SDK", 0),
                         ] {
                             if tab(ui, title, self.timing.mode == mode) && self.timing.mode != mode
@@ -412,6 +451,27 @@ impl DeskApp {
                             &mut self.timing.ammc_loop,
                             "Leeg bij één finishlus zonder loop_id",
                         );
+                    } else if self.timing.mode == Mode::Ubidium {
+                        field(
+                            ui,
+                            "Apparaat-ID voor TLS",
+                            &mut self.timing.ubidium_id,
+                            "U-40153",
+                        );
+                        ui.columns(2, |c| {
+                            field(
+                                &mut c[0],
+                                "Finishingang",
+                                &mut self.timing.ubidium_input,
+                                "Exacte ingangnaam",
+                            );
+                            field(
+                                &mut c[1],
+                                "Actieve lus-ID",
+                                &mut self.timing.ubidium_loop,
+                                "Bijv. 1",
+                            );
+                        });
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -468,6 +528,7 @@ impl DeskApp {
                     Mode::Simulator => "Tekstprotocol met HELLO en GETALL. Tijd in milliseconden vanaf de start.",
                     Mode::JsonLines => "Een externe decoderbridge levert JSON-regels met een absoluut tijdstip en tijdzone.",
                     Mode::Ammc => "Verbind met de WebSocket van AMM Converter (ammc-amb -w), niet met de decoderpoort. Vul het exacte loop_id in als het wordt meegestuurd.",
+                    Mode::Ubidium => "RACE RESULT · alleen nieuwe metingen via gRPC/TLS. Kies een ingang of lus. Bij beide moet de meting aan beide voldoen. Laat de lus leeg voor passieve chips.",
                     Mode::X2 => "Alleen nieuwe doorkomsten op de gekozen finishlus. Gebruik het numerieke transponder-ID en een gesynchroniseerde X2-server.",
                 }));
             });

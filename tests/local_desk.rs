@@ -171,6 +171,32 @@ async fn finish_loop_resends_are_idempotent_without_losing_simultaneous_or_late_
 
 #[tokio::test]
 #[ignore = "requires a disposable pg_virtualenv cluster"]
+async fn ubidium_ids_are_per_device_and_preserved_over_a_restart() -> Result<()> {
+    let mut desk = desk(8, 1).await?;
+    desk.begin().await?;
+    desk.start().await?;
+    let race = desk.view().await?.race.unwrap();
+    let start = race.started_at.unwrap();
+    let mark = |device: &str, seconds| PassingInput {
+        decoder: device.into(),
+        ..passing(start + Duration::seconds(seconds))
+    };
+    desk.decoder_reading(mark("U-11001", 30), Some(u64::MAX))
+        .await?;
+    desk.load_event(race.event_id).await?;
+    desk.decoder_reading(mark("U-11001", 60), Some(u64::MAX))
+        .await?;
+    desk.decoder_reading(mark("U-11002", 60), Some(u64::MAX))
+        .await?;
+    let view = desk.view().await?;
+    assert_eq!(view.passings.len(), 2);
+    assert_eq!(view.stand[0].laps, 2);
+    assert_eq!(view.passings[0].decoder, "U-11002");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable pg_virtualenv cluster"]
 async fn simulator_ids_and_baseline_are_durable_even_across_new_connections() -> Result<()> {
     let mut desk = desk(10, 1).await?;
     desk.update_settings(RaceSettingsPatch {

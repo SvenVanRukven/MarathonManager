@@ -47,7 +47,7 @@ install_packages() {
                        libxi6 libxcursor1 libxrandr2 libwayland-client0 libegl1 libgl1
                        libvulkan1 libfontconfig1 xdg-desktop-portal)
             if [[ -f Cargo.toml ]]; then
-                packages+=(build-essential pkg-config cmake libxkbcommon-dev
+                packages+=(build-essential pkg-config cmake protobuf-compiler libprotobuf-dev libxkbcommon-dev
                            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev)
                 if ! has cargo && apt-cache show rustup >/dev/null 2>&1; then packages+=(rustup); fi
             fi
@@ -55,7 +55,7 @@ install_packages() {
             packages+=(libxkbcommon libxkbcommon-x11 libx11 libxcb libxi libxcursor
                        libxrandr wayland libglvnd vulkan-icd-loader fontconfig xdg-desktop-portal)
             if [[ -f Cargo.toml ]]; then
-                packages+=(base-devel pkgconf cmake)
+                packages+=(base-devel pkgconf cmake protobuf)
                 if ! has cargo; then packages+=(rustup); fi
             fi
         fi

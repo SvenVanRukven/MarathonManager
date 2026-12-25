@@ -1,6 +1,7 @@
 //! Native race-day workspace. The UI renders a snapshot of the local desk.
 //! The clock, network state and navigation do not trigger database reloads.
 mod boards;
+mod clock;
 mod event;
 mod output;
 mod people;
@@ -71,6 +72,7 @@ pub struct DeskApp {
     settings: event::Settings,
     roster: people::Roster,
     race: race::RaceControls,
+    clock: clock::RaceClock,
     timing: timing::Timing,
     boards: boards::BoardControls,
     live: publication::LiveControls,
@@ -94,6 +96,7 @@ impl DeskApp {
             settings: Default::default(),
             roster: Default::default(),
             race: Default::default(),
+            clock: Default::default(),
             timing: Default::default(),
             boards: Default::default(),
             live: Default::default(),
@@ -121,6 +124,7 @@ impl DeskApp {
             self.live.reset_race();
             self.roster.reset_race();
             self.race = Default::default();
+            self.clock = Default::default();
             self.event_choice = view.event.as_ref().map(|e| e.id);
             if let Some(r) = &view.race {
                 self.settings = event::Settings::from(r);
@@ -511,6 +515,8 @@ impl DeskApp {
 impl eframe::App for DeskApp {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let running = self.view.phase == "started";
+        // Fallback for housekeeping and feed processing, even when a clock
+        // widget isn't visible. Animation has its own wake-up source below.
         ctx.request_repaint_after(Duration::from_millis(if running || self.timing.running() {
             40
         } else if self.live.busy() || self.boards.busy() || self.export_job.is_some() {
@@ -539,7 +545,7 @@ impl eframe::App for DeskApp {
             }
         }
         if self.view.loaded {
-            self.view.clock = format_gap_ms(self.view.elapsed_ms(Utc::now()));
+            self.clock.draw(&mut self.view, self.timing.playback_ms());
         }
         self.boards.tick(&self.view);
     }
@@ -598,5 +604,12 @@ impl eframe::App for DeskApp {
                     });
             });
         self.modal(ui.ctx());
+        // Re-evaluate after Start, pause/resume or navigation in this very
+        // frame, without requiring another mouse event to start the ticker.
+        self.clock.animate(
+            ui.ctx(),
+            self.runtime.handle(),
+            self.view.phase == "started" && matches!(self.page, Page::Race | Page::Live),
+        );
     }
 }

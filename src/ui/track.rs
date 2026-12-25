@@ -83,7 +83,7 @@ fn snapshot<'a>(view: &'a DeskView, race: &RaceRecord, now: DateTime<Utc>) -> Fi
     } else {
         now
     };
-    let elapsed = view.elapsed_ms(clock);
+    let elapsed = view.displayed_elapsed_ms(clock);
     for row in &view.stand {
         let Some(rider) = riders.get(&row.rider_id) else {
             continue;

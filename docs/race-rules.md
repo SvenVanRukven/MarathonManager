@@ -1,4 +1,4 @@
-# MarathonManager 0.5 race rules
+# MarathonManager 0.6 race rules
 
 These are the desk's own operational rules, not official KNSB classification or tie-break rules.
 
@@ -6,9 +6,10 @@ These are the desk's own operational rules, not official KNSB classification or 
 
 - **Begin · Verwerken** freezes the start list for one race. Only signed-on competitors start. A finished race cannot be reset; create another race in **IJsbaan**.
 - **Start** starts the clock. **Stil leggen** pauses it and **Hervatten** resumes it, including after reopening. Race times, lap times and gaps exclude pauses. Timestamps are stored as UTC instants and displayed in Amsterdam time; `+` indicates race-relative time. During accelerated replay the displayed race clock is never earlier than the last measured lap.
+- **Wedstrijd** and **Live Marathon** request display frames independently of mouse or keyboard input. The clock is calculated from elapsed time, never from the number of frames. The built-in 10× simulator supplies its own playback timeline between crossings. The display does not determine a rider's stored time, missed passings or finish order.
 - **Start bij finish** on: the first valid crossing completes lap 1. Off: the first crossing sets a baseline (`startmeting`), and the next completes lap 1. The total time still begins at Start.
 - A passing counts only while the race is running, from a rider still in the race, at or after Start. The minimum interval applies across **all** chips of that rider (default 2000 ms). Multiple chips can be entered separated by commas. One chip can belong to only one rider per event.
-- Pre-start, paused, unknown and too-close detections are recorded but do not count. Exact retransmissions are skipped entirely: simulator readings by source, race, decoder and ID; live readings by source, race, decoder/finish loop, transponder and UTC timestamp at microsecond precision. A late reading outside the minimum interval of **both** neighbouring readings recalculates the rider's laps in time order.
+- Pre-start, paused, unknown and too-close detections are recorded but do not count. Exact retransmissions are skipped entirely: simulator and Ubidium readings by source, race, device and passing ID; other live readings by source, race, decoder/finish loop, transponder and UTC timestamp at microsecond precision. A late reading outside the minimum interval of **both** neighbouring readings recalculates the rider's laps in time order.
 - **Gemist +1** creates a manual crossing at the current race time. While paused, select a measurement in **Wedstrijd → Doorkomsten** or **Tijdwaarneming** to exclude or restore it. The raw record and correction log remain; adjacent lap times, best time and lap numbers are recalculated. Corrections do not reopen closed riders or rewrite a finished race. Incomplete historical evidence blocks recalculation.
 - **Premiebel** logs an announcement. **Premie vastleggen** records an ordered list of 1–10 unique, currently racing bibs. The lap is captured when the form opens, so a pack crossing during data entry cannot move a sprint to another lap. No point scale is invented.
 

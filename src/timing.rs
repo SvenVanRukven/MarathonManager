@@ -1,8 +1,10 @@
 //! Receive-only timing inputs. The desk consumes timestamped detections, never
 //! native decoder packets. The optional X2 SDK runs in a separate process.
 mod ammc;
+mod ubidium_feed;
 mod x2;
 
+pub use ubidium_feed::UbidiumSource;
 pub use x2::X2Source;
 
 use std::net::IpAddr;
@@ -119,6 +121,7 @@ impl PassingSource for DecoderSource {
 pub enum DecoderEvent {
     Connected,
     Passing(PassingInput),
+    NumberedPassing { input: PassingInput, id: u64 },
     Closed(String),
 }
 
@@ -335,6 +338,9 @@ impl Default for TimingStatus {
                 SimulatedSource.describe(),
                 "Opgenomen logfile (JSON met transponder en tijd of offset_ms)".to_string(),
                 decoder.describe(),
+                "AMB via AMM Converter (WebSocket)".into(),
+                "MYLAPS X2 via SDK-lezer".into(),
+                "RACE RESULT Ubidium (gRPC/TLS)".into(),
             ],
         }
     }

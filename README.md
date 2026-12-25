@@ -8,13 +8,13 @@ Native Rust race desk for marathon speed skating on Windows and Linux. The opera
 
 **Trying it without hardware?** Open **Overzicht → Oefenwedstrijd → Oefenwedstrijd aanmaken**, then **Wedstrijd → Start** and **Tijdwaarneming → Start oefensimulator · 10×**. Watch five fictional riders on **Wedstrijd** or **Live Marathon**. This creates a new local event, not an online broadcast.
 
-**Printing or connecting equipment?** Choose **Uitvoer · PDF** on **Deelnemers** or the finished **Uitslag**. For AMB/ProChip via AMM Converter, the optional X2 SDK reader, **Wedstrijd → Baanbeeld**, and the two serial outputs in **Borden**, see the [Dutch equipment guide](docs/apparatuur.md).
+**Printing or connecting equipment?** Choose **Uitvoer · PDF** on **Deelnemers** or the finished **Uitslag**. For AMB/ProChip via AMM Converter, RACE RESULT Ubidium, the optional X2 SDK reader, **Wedstrijd → Baanbeeld**, and the two serial outputs in **Borden**, see the [Dutch equipment guide](docs/apparatuur.md).
 
 ## Requirements
 
 - A graphical desktop session (X11 or Wayland on Linux) and PostgreSQL. Keep timing, the optional archive, and Supabase in separate databases.
 - The Linux x86-64 download targets glibc 2.31 or newer. No Rust, Cargo or Node installation is needed for the download.
-- Source builds require Rust via rustup (`rust-toolchain.toml` pins 1.100.1), CMake and a C/C++ compiler. On Windows use Visual Studio Build Tools with Desktop development with C++ and NASM.
+- Source builds require Rust via rustup (`rust-toolchain.toml` pins 1.100.1), CMake, a C/C++ compiler and `protoc` with the Google protobuf include files for `ubidium-rs`. `./scripts/run.sh --setup` installs these packages on supported Linux distributions. On Windows use Visual Studio Build Tools with Desktop development with C++, NASM and a [Protocol Buffers compiler installation](https://protobuf.dev/installation/) on `PATH`. Prebuilt downloads do not need `protoc`.
 
 ## Linux · Ubuntu, Debian, CachyOS and Arch
 
@@ -82,6 +82,7 @@ The app applies `migrations/local.sql` on startup. It only contacts and migrates
 ## Timing inputs
 
 - **AMB · AMMC**: reads AMM Converter's documented JSON WebSocket output, for example `127.0.0.1:9000`. Configure the exact finish loop when the exporter supplies `loop_id`.
+- **Ubidium**: uses [ubidium-rs](https://crates.io/crates/ubidium-rs) to subscribe to new RACE RESULT detections over gRPC/TLS. Enter the host, port (default `443`), device ID for certificate verification and finish input or active loop ID. Markers never count.
 - **X2 SDK**: reads new finish-loop passings through a separately built, trusted reader using your authorized MYLAPS SDK installation. [Build and connection instructions](docs/apparatuur.md#mylaps-x2-server-via-de-eigen-sdk-installatie). No vendor binaries or credentials are bundled.
 - **Simulator**: the supplied UTF-8 line protocol, not MYLAPS P3. Run `cargo run --locked --example decoder_sim -- 5601 0` for preloaded history or replace `0` with a playback speed. In a started race select **Simulator**, `127.0.0.1:5601` and **Verbinden**. The desk waits for `HELLO`, handles `PING`/`PONG`, requests `GETALL` on connect/reconnect and deduplicates `(race, source, decoder, id)` across restarts. `PASSING;id;chip;time_ms;hits;strength;decoder` uses milliseconds from race start. **Alle passings ophalen** requests history again. Only use the simulator with matching test riders (`T001`–`T005` for the built-in scenario).
 - **JSONL-bridge**: connect to a trusted local TCP bridge (default `127.0.0.1:5600`). Each newline-terminated UTF-8 object must include `transponder` and RFC 3339 `time` with timezone. Optional: `hits`, `strength`, `decoder`. See [sample](samples/decoder.jsonl). No offset, no raw vendor packets. The bridge must supply actual timestamps and run on a trusted network. **Test poort** tests reachability only. Port 5403 is reserved for probing; the desktop does not speak raw P3.
