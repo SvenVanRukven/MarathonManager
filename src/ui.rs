@@ -513,17 +513,24 @@ impl DeskApp {
 }
 
 impl eframe::App for DeskApp {
-    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let running = self.view.phase == "started";
-        // Fallback for housekeeping and feed processing, even when a clock
-        // widget isn't visible. Animation has its own wake-up source below.
-        ctx.request_repaint_after(Duration::from_millis(if running || self.timing.running() {
-            40
-        } else if self.live.busy() || self.boards.busy() || self.export_job.is_some() {
-            200
+        // A running race must paint the next frame immediately. The previous
+        // 40 ms timer and background ticker still stalled until the pointer
+        // moved, so every millisecond clock froze between input events.
+        if running {
+            ctx.request_repaint();
         } else {
-            1000
-        }));
+            ctx.request_repaint_after(Duration::from_millis(if self.timing.running() {
+                40
+            } else if self.live.busy() || self.boards.busy() || self.export_job.is_some() {
+                200
+            } else {
+                1000
+            }));
+        }
+        self.clock
+            .animate(ctx, self.runtime.handle(), window_redraw(frame), running);
         if self
             .notice
             .as_ref()
@@ -550,7 +557,7 @@ impl eframe::App for DeskApp {
         self.boards.tick(&self.view);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.sidebar(ui);
         self.header(ui);
         if self.dialog.is_none() && self.notice.is_some() {
@@ -604,12 +611,20 @@ impl eframe::App for DeskApp {
                     });
             });
         self.modal(ui.ctx());
-        // Re-evaluate after Start, pause/resume or navigation in this very
-        // frame, without requiring another mouse event to start the ticker.
+        // Re-evaluate after Start, pause or resume in this very frame, on
+        // every page that can show the race clock or the moving rink.
         self.clock.animate(
             ui.ctx(),
             self.runtime.handle(),
-            self.view.phase == "started" && matches!(self.page, Page::Race | Page::Live),
+            window_redraw(frame),
+            self.view.phase == "started",
         );
     }
+}
+
+fn window_redraw(frame: &eframe::Frame) -> Option<clock::WindowRedraw> {
+    frame
+        .winit_window()
+        .cloned()
+        .map(|window| std::sync::Arc::new(move || window.request_redraw()) as clock::WindowRedraw)
 }

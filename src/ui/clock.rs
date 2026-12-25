@@ -1,29 +1,63 @@
 //! Wake the native window from the existing runtime, independently of input.
 //! The ticker never increments the clock; missed frames cannot cost race time.
+use std::sync::{Arc, Mutex};
+
 use super::*;
 use tokio::{runtime::Handle, task::JoinHandle, time::MissedTickBehavior};
+
+pub(super) type WindowRedraw = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 pub(super) struct RaceClock {
     pulse: Option<JoinHandle<()>>,
+    redraw: Arc<Mutex<Option<WindowRedraw>>>,
     anchor: Option<(Instant, i64)>,
     shown: i64,
 }
 
 impl RaceClock {
-    pub fn animate(&mut self, ctx: &egui::Context, runtime: &Handle, active: bool) {
+    pub fn animate(
+        &mut self,
+        ctx: &egui::Context,
+        runtime: &Handle,
+        redraw: Option<WindowRedraw>,
+        active: bool,
+    ) {
         if !active {
             self.stop();
-        } else if self.pulse.is_none() {
+            return;
+        }
+        if let Some(redraw) = redraw {
+            *self.redraw.lock().expect("clock redraw lock") = Some(redraw);
+        }
+        // Ask for the next frame from this pass, and wake the window itself.
+        // egui drops a second repaint request while one is already marked
+        // outstanding, so a missed wake otherwise sits until the pointer moves
+        // and every millisecond clock freezes.
+        ctx.request_repaint();
+        self.wake_window();
+        if self.pulse.is_none() {
             let ctx = ctx.clone();
+            let redraw = Arc::clone(&self.redraw);
             self.pulse = Some(runtime.spawn(async move {
                 let mut frames = tokio::time::interval(Duration::from_nanos(1_000_000_000 / 60));
                 frames.set_missed_tick_behavior(MissedTickBehavior::Skip);
                 loop {
                     frames.tick().await;
+                    let wake = redraw.lock().expect("clock redraw lock").clone();
+                    if let Some(redraw) = wake {
+                        redraw();
+                    }
                     ctx.request_repaint_of(egui::ViewportId::ROOT);
                 }
             }));
+        }
+    }
+
+    fn wake_window(&self) {
+        let redraw = self.redraw.lock().expect("clock redraw lock").clone();
+        if let Some(redraw) = redraw {
+            redraw();
         }
     }
 
@@ -92,8 +126,12 @@ mod tests {
             let _ = send.send((info.viewport_id, info.delay));
         });
         let mut clock = RaceClock::default();
-        clock.animate(&ctx, &Handle::current(), true);
+        clock.animate(&ctx, &Handle::current(), None, true);
         let task = clock.pulse.as_ref().unwrap().id();
+        assert_eq!(
+            wake.try_recv().unwrap(),
+            (egui::ViewportId::ROOT, Duration::ZERO)
+        );
         for _ in 0..4 {
             // No pointer or keyboard events. Clear any initial egui redraw.
             let _ = ctx.run_logic(&raw, |_| {});
@@ -103,11 +141,29 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(event, Some((egui::ViewportId::ROOT, Duration::ZERO)));
-            clock.animate(&ctx, &Handle::current(), true);
+            // A pulse already set the delay to zero, so a second request in
+            // the same pass does not call the backend again. Start a fresh
+            // pass before checking the UI-thread wake-up.
+            let _ = ctx.run_logic(&raw, |_| {});
+            let _ = ctx.run_logic(&raw, |_| {});
+            while wake.try_recv().is_ok() {}
+            clock.animate(&ctx, &Handle::current(), None, true);
+            assert_eq!(
+                wake.try_recv().unwrap(),
+                (egui::ViewportId::ROOT, Duration::ZERO)
+            );
             assert_eq!(clock.pulse.as_ref().unwrap().id(), task);
         }
-        clock.animate(&ctx, &Handle::current(), false);
+        clock.animate(&ctx, &Handle::current(), None, false);
         assert!(clock.pulse.is_none());
+        // Consume the last outstanding redraw, then wait out a tick that may
+        // already have been in flight when the pulse was aborted.
+        let _ = ctx.run_logic(&raw, |_| {});
+        let _ = ctx.run_logic(&raw, |_| {});
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        while wake.try_recv().is_ok() {}
+        clock.animate(&ctx, &Handle::current(), None, false);
+        assert!(wake.try_recv().is_err());
     }
 
     #[test]
