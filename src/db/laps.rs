@@ -9,7 +9,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 pub(crate) enum Change<'a> {
-    Late(&'a IncomingPassing, Option<u64>),
+    Late(&'a IncomingPassing, Option<&'a str>),
     Exclude { id: i64, excluded: bool },
 }
 

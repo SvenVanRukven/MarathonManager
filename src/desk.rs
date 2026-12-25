@@ -501,12 +501,16 @@ impl Desk {
     }
 
     pub async fn decoder_passing(&mut self, input: PassingInput) -> Result<(), DeskError> {
-        if input.time.is_none() || input.offset_ms.is_some() {
+        let (Some(at), None) = (input.time, input.offset_ms) else {
             return Err(DeskError::Message(
                 "Decoder vereist een tijdstip zonder offset_ms".into(),
             ));
-        }
-        self.apply_passing(input, PassingSourceKind::Decoder).await
+        };
+        // The unique index already scopes this to the race, source and decoder
+        // (finish loop for X2). Resends can arrive with a different device ID.
+        let key = format!("{}:{}", at.timestamp_micros(), input.transponder.trim());
+        self.apply_passing_with_id(input, PassingSourceKind::Decoder, Some(&key))
+            .await
     }
 
     pub async fn simulator_passing(
@@ -522,7 +526,7 @@ impl Desk {
             strength: i32::try_from(p.strength).map_err(range)?,
             decoder: p.decoder,
         };
-        self.apply_passing_with_id(input, PassingSourceKind::Simulated, Some(p.id))
+        self.apply_passing_with_id(input, PassingSourceKind::Simulated, Some(&p.id.to_string()))
             .await
     }
 
@@ -721,7 +725,7 @@ impl Desk {
         &mut self,
         input: PassingInput,
         source: PassingSourceKind,
-        external_id: Option<u64>,
+        external_id: Option<&str>,
     ) -> Result<(), DeskError> {
         if input.transponder.trim().is_empty() {
             return Err(DeskError::Message("Transponder is verplicht".into()));

@@ -433,7 +433,7 @@ impl Store {
         &self,
         previous: &RaceEngine,
         next: &RaceEngine,
-        passing: Option<(&IncomingPassing, &PassingDecision, Option<u64>)>,
+        passing: Option<(&IncomingPassing, &PassingDecision, Option<&str>)>,
         event: Option<(DateTime<Utc>, &str, &str)>,
     ) -> Result<bool, StoreError> {
         let mut tx = self.local.begin().await?;
@@ -442,7 +442,7 @@ impl Store {
                 .await?
                 .is_none()
             {
-                // GETALL may include rows committed before the desk restarted.
+                // A reconnect may replay detections from before the desk restarted.
                 tx.rollback().await?;
                 return Ok(false);
             }
@@ -560,7 +560,7 @@ impl Store {
         race_id: Uuid,
         passing: &IncomingPassing,
         decision: &PassingDecision,
-        external_id: Option<u64>,
+        external_id: Option<&str>,
     ) -> Result<Option<PassingRecord>, StoreError> {
         let row = sqlx::query(
             "INSERT INTO passings (race_id, rider_id, transponder, passed_at, hits, strength, decoder, source, counted, ignore_reason, lap_after, external_id)
@@ -579,7 +579,7 @@ impl Store {
         .bind(decision.counted)
         .bind(&decision.ignore_reason)
         .bind(decision.lap_after)
-        .bind(external_id.map(|id| id.to_string()))
+        .bind(external_id)
         .fetch_optional(conn)
         .await?;
         Ok(row.map(passing_from_row))
