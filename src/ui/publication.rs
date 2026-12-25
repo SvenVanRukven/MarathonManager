@@ -202,6 +202,17 @@ impl LiveControls {
         });
     }
 
+    fn session_actions(&mut self, ui: &mut Ui, runtime: &Runtime) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.add(secondary("Banen opnieuw laden")).clicked() {
+                self.load_venues(runtime);
+            } else if ui.button("Afmelden").clicked() {
+                self.operator = None;
+                self.reset_race();
+            }
+        });
+    }
+
     fn form(&mut self, ui: &mut Ui, runtime: &Runtime, view: &DeskView) -> Option<Dialog> {
         title(ui, icon::BROADCAST, "Supabase");
         if self.operator.is_some() || self.publisher.is_some() {
@@ -288,11 +299,7 @@ impl LiveControls {
                 Err(error) => {
                     ui.colored_label(ORANGE, error.to_string());
                     ui.label(hint("Zie docs/live-timing.md voor de projectcontrole. Er is niets gepubliceerd."));
-                    if ui.add(action("Banen opnieuw laden")).clicked() {
-                        self.load_venues(runtime);
-                    } else if ui.button("Afmelden").clicked() {
-                        self.operator = None;
-                    }
+                    self.session_actions(ui, runtime);
                     return None;
                 }
             };
@@ -304,9 +311,7 @@ impl LiveControls {
                 self.names = false;
             }
             let Some(index) = self.venue else {
-                if ui.button("Afmelden").clicked() {
-                    self.operator = None;
-                }
+                self.session_actions(ui, runtime);
                 return None;
             };
             let venue = &venues[index];
@@ -342,9 +347,8 @@ impl LiveControls {
                     Ok(p) => self.publisher = Some(p),
                     Err(error) => self.error = Some(error.to_string()),
                 }
-            } else if ui.button("Afmelden").clicked() {
-                self.operator = None;
-                self.reset_race();
+            } else {
+                self.session_actions(ui, runtime);
             }
         } else {
             ui.label(hint(

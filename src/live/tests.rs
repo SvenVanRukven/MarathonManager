@@ -242,7 +242,16 @@ async fn only_an_explicit_superadmin_response_enables_management() {
                 &listener,
                 "GET /rest/v1/live_operator_venues?",
                 "200 OK",
-                json!([]),
+                json!([{"slug":"new","name":"Nieuw","allow_names":false,"revision":0}]),
+            )
+            .await;
+            operator_rpc(
+                &listener,
+                "session",
+                "live_is_superadmin",
+                json!({}),
+                "200 OK",
+                json!(true),
             )
             .await;
         });
@@ -259,7 +268,9 @@ async fn only_an_explicit_superadmin_response_enables_management() {
                 .await
                 .is_err());
             assert!(operator.remove_operator(Uuid::nil(), None).await.is_err());
-            operator.reload_venues().await.unwrap();
+            let updated = operator.reload_venues().await.unwrap();
+            assert!(updated.is_superadmin());
+            assert_eq!(updated.venues.unwrap()[0].slug, "new");
             peer.await.unwrap();
         })
         .await
@@ -321,6 +332,22 @@ async fn superadmin_manages_assignments_with_one_renewed_session_before_publicat
         ] {
             operator_rpc(&listener, "renewed", name, args, status, reply).await;
         }
+        request(
+            &listener,
+            "GET /rest/v1/live_operator_venues?",
+            "200 OK",
+            json!([]),
+        )
+        .await;
+        operator_rpc(
+            &listener,
+            "renewed",
+            "live_is_superadmin",
+            json!({}),
+            "200 OK",
+            json!(false),
+        )
+        .await;
     });
     timeout(Duration::from_secs(5), async {
         let mut operator =
@@ -355,6 +382,9 @@ async fn superadmin_manages_assignments_with_one_renewed_session_before_publicat
         let denied = operator.list_operators().await.err().unwrap().to_string();
         assert!(denied.contains("operatorbeheer"));
         assert!(!denied.contains("private server text"));
+        let revoked = operator.reload_venues().await.unwrap();
+        assert!(!revoked.is_superadmin());
+        assert!(revoked.venues.is_err());
         peer.await.unwrap();
     })
     .await
@@ -394,17 +424,15 @@ async fn sign_in_survives_missing_or_unassigned_venues_without_another_password_
             )
             .await;
             assert!(headers.contains("authorization: Bearer session"));
-            if status == "404 Not Found" {
-                operator_rpc(
-                    &listener,
-                    "session",
-                    "live_is_superadmin",
-                    json!({}),
-                    "404 Not Found",
-                    json!({"code":"PGRST202"}),
-                )
-                .await;
-            }
+            operator_rpc(
+                &listener,
+                "session",
+                "live_is_superadmin",
+                json!({}),
+                "404 Not Found",
+                json!({"code":"PGRST202"}),
+            )
+            .await;
         }
     });
     timeout(Duration::from_secs(5), async {

@@ -173,6 +173,17 @@ impl Api {
         Ok(venues)
     }
 
+    async fn access(&self, tokens: &Tokens) -> (Result<Vec<Venue>, Error>, bool) {
+        let venues = self.venues(tokens).await;
+        // Older projects only have the publication API. Never let the optional
+        // admin lookup replace a venue list or its retryable error.
+        let superadmin = self
+            .operator_rpc(tokens, "live_is_superadmin", json!({}))
+            .await
+            .unwrap_or(false);
+        (venues, superadmin)
+    }
+
     async fn operator_rpc<T: DeserializeOwned>(
         &self,
         tokens: &Tokens,
@@ -207,13 +218,7 @@ impl Operator {
             )
             .await?;
         let renew_at = tokens.renew_at();
-        let venues = api.venues(&tokens).await;
-        // Older projects have only the publication API. This optional check
-        // must not replace either the venue list or its retryable error.
-        let superadmin = api
-            .operator_rpc(&tokens, "live_is_superadmin", json!({}))
-            .await
-            .unwrap_or(false);
+        let (venues, superadmin) = api.access(&tokens).await;
         Ok(Self {
             venues,
             superadmin,
@@ -239,7 +244,7 @@ impl Operator {
 
     pub async fn reload_venues(mut self) -> Result<Self, Error> {
         self.renew_if_needed().await?;
-        self.venues = self.api.venues(&self.tokens).await;
+        (self.venues, self.superadmin) = self.api.access(&self.tokens).await;
         Ok(self)
     }
 
@@ -252,7 +257,7 @@ impl Operator {
         name: &str,
         payload: Value,
     ) -> Result<T, Error> {
-        // The sign-in check controls the UI; the server authorizes each RPC.
+        // The role check controls the UI; the server authorizes each RPC.
         if !self.superadmin {
             return Err(Error::Stop("Geen toegang tot operatorbeheer."));
         }
