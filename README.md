@@ -45,10 +45,10 @@ A MarathonManager window opens. The app applies `migrations/local.sql` and `migr
 
 ## Operator path
 
-1. **Deelnemers**: create an event, then add riders with Relnr., beennummer, naam, and transponder.
+1. **Deelnemers**: create an event, then add riders with Relnr., beennummer, naam, and transponder. **Inlezen** loads the selected event.
 2. **IJsbaan**: set planned laps and **Start bij finish**, then **Opslaan**.
-3. **Wedstrijd**: **Begin**, then **Start**.
-4. Count laps with **Simuleer ronde**, a single transponder **Doorkomst** on Instellingen, or **Logfile inlezen**.
+3. Press **Actief**, then **Verwerken** or **Wedstrijd** → **Begin**, then **Start**.
+4. Count laps with **Simuleer ronde**, a single transponder **Doorkomst** on Instellingen, or **Logfile inlezen**. Passings are ignored until the desk is **Actief**.
 5. **Finish**, or let auto finish close the race. The uitslag is stored in `marathon_local`.
 6. **Synchroniseer archief** copies riders and results to `marathon_central`.
 
@@ -60,7 +60,7 @@ Sample recorded passings: `samples/recorded-race.json`. Load the three demo ride
 cargo test
 ```
 
-Engine tests cover start, lap counting, duplicate passings, Kop versus Peloton, auto finish, and manual finish. They do not need Postgres.
+Engine tests cover start, lap counting, duplicate passings, Kop versus Peloton, auto finish, and manual finish. Deelnemers tests cover the not-ready list and unknown transponders. They do not need Postgres.
 
 ## What this version leaves out
 

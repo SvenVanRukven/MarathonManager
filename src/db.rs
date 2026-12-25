@@ -160,6 +160,22 @@ impl Store {
         self.get_race(race_id).await
     }
 
+    pub async fn transponders_outside_event(
+        &self,
+        event_id: Uuid,
+    ) -> Result<Vec<String>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT transponder FROM riders WHERE event_id <> $1 AND transponder IS NOT NULL AND transponder <> ''",
+        )
+        .bind(event_id)
+        .fetch_all(&self.local)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| row.get::<Option<String>, _>("transponder"))
+            .collect())
+    }
+
     pub async fn list_riders(&self, event_id: Uuid) -> Result<Vec<RiderRecord>, StoreError> {
         let rows = sqlx::query(
             "SELECT id, event_id, relnr, bib, name, club, transponder, signed_on, competition FROM riders WHERE event_id = $1 ORDER BY bib",

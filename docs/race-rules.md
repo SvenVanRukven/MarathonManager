@@ -30,6 +30,18 @@ These are desk rules for MarathonManager 0.1. They are not official KNSB uitslag
 - **Maximum interval**: after a rider has finished the planned distance, if no counted passing arrives for this many seconds, remaining riders are closed as `uitgevallen`. The check runs when the desk asks for state.
 - **Einde** is allowed after the race is finished. The result rows are already stored at finish.
 
+## Deelnemers tab
+
+- **Inlezen** loads the selected event from the local Postgres database. The race list stays disabled until an event is loaded.
+- **Actief** must be on before **Verwerken** or a passing is accepted. **Verwerken** opens the race the same way **Begin** does.
+- **Uitvoer** writes the participant table to a text file the operator chooses.
+- **Namen** shows or hides rider names.
+- **Vertraging** is stored on the desk. Version 0.3 keeps the value and does not hold passings back.
+- **Niet getekend / Niet gedetecteerd** lists an entered rider who is not signed on, or who is signed on and has no counted or stored passing yet. **Laatst** is the last passing time, or blank.
+- **Onbekende transponders** lists each chip that matched no rider on the loaded event. **In andere wedstrijd** is ja when that chip is stored on a rider of another local event.
+- **Deelnemers aan de wedstrijd** shows laps, race time, group, status, signed-on, competition, last seen, last lap, and fastest lap. **Rnd** repeats the lap count. **Kop** and **Int** use the gap rules above. **Groep** is `Kop`, `Peloton`, or `Veld` while the rider is racing, otherwise the status.
+- The status bar stays **Niet verbonden** with **Connections: 0**. This version does not open a decoder connection.
+
 ## What these rules do not decide
 
 Sprint points, official tie breaks, multi-loop rink sectors, decoder time versus PC time, and printed uitslag layout are left for a later version.
