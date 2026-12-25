@@ -10,6 +10,7 @@ create table if not exists live_private.boards (
     snapshot jsonb
 );
 alter table live_private.boards enable row level security;
+revoke all on live_private.boards from public, authenticated;
 grant select, insert, update on live_private.boards to authenticated;
 drop policy if exists assigned_inserts on live_private.boards;
 drop policy if exists assigned_updates on live_private.boards;
@@ -30,18 +31,22 @@ begin
              'planned_laps','elapsed_ms','captured_at','kop','peloton','remaining','active','standings','passings','sprints'])) <> 23
     then raise exception 'Expected the existing Bolt v1 live_boards table with RLS'; end if;
 
-    revoke all on live_private.boards from public, anon;
+    revoke all on live_private.boards from anon;
     create policy own_receipts on live_private.boards for select to authenticated
         using (live_private.can_publish(venue_slug));
-    -- Restrictive policies narrow the existing authenticated policies, even
-    -- when another permissive one also exists. Spectator SELECT is unchanged.
+    -- Narrow the three known Bolt policies in place. A different permissive
+    -- writer policy could grant additional access, so fail closed on drift.
+    if exists (select from pg_policies where schemaname='public' and tablename='live_boards'
+        and permissive='PERMISSIVE' and cmd <> 'SELECT' and policyname not in
+        ('live_boards_operator_insert','live_boards_operator_update','live_boards_operator_delete'))
+    then raise exception 'Unexpected live_boards writer policy; check access before upgrading'; end if;
     revoke insert, update, delete, truncate on public.live_boards from public, anon;
     revoke truncate on public.live_boards from authenticated;
-    create policy live_assigned_insert on public.live_boards as restrictive for insert to authenticated
+    alter policy live_boards_operator_insert on public.live_boards to authenticated
         with check (live_private.can_publish(venue_slug));
-    create policy live_assigned_update on public.live_boards as restrictive for update to authenticated
+    alter policy live_boards_operator_update on public.live_boards to authenticated
         using (live_private.can_publish(venue_slug)) with check (live_private.can_publish(venue_slug));
-    create policy live_assigned_delete on public.live_boards as restrictive for delete to authenticated
+    alter policy live_boards_operator_delete on public.live_boards to authenticated
         using (live_private.can_publish(venue_slug));
 
     insert into public.live_venues(slug, name)
