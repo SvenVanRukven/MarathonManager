@@ -1,22 +1,17 @@
 # Live Marathon · Supabase API v1
 
-The Rust desk publishes one current board per **baan**. Your Bolt.new spectator site reads that board over HTTPS and watches for updates. A visitor joining mid-race gets the entire current state without signing in. Operator management is separate from the public scoreboard.
+The Rust desk publishes one current board per **baan**. Your Bolt.new spectator site reads that board over HTTPS and watches for updates. A visitor joining mid-race gets the entire current state without signing in. The desk publishes with the same project URL and publishable key. That key can replace a live board, so do not treat it as a read-only secret.
 
 ## 1. Manage access
 
-**Already upgraded the web event manager?** Skip the SQL setup. In **Live Marathon**, sign in with the confirmed superadmin account. No race needs to be loaded or published.
-
-1. Open **Operators beheren** before starting publication. The **Superadmin** badge means you can manage assignments and publish for every registered baan, including future ones. It does not grant Supabase project administration or additional rights to other web-manager tables.
-2. Enter the operator's confirmed email address, select a baan and choose **Baan toewijzen**. Repeat for additional banen. If the person has no account, invite them via **Supabase → Authentication → Users** or the existing event manager first. Granting a baan does not create a login or send an invitation.
-3. Choose **Intrekken…** on a row. Confirm removal for this baan, or explicitly tick the option to remove access to all banen for that operator. This never deletes the Auth account, race data or the last published board. Access is checked on every new write, even for a signed-in operator.
-4. **Vernieuwen** refreshes the assignments. Return to **Live Marathon** to select a publishing target. Use **Banen opnieuw laden** to refresh the allowed venues, or sign in again after switching projects or roles.
+The desk lists every registered baan and publishes with the project URL and publishable key. It does not ask for an email address or password. Operator assignment in the web event manager does not gate that write. Anyone who has the publishable key can replace a registered board through `publish_live_timing`. Direct writes to the board tables stay closed, and the RPC still rejects an invalid snapshot.
 
 ### Installing on another project
 
-Use a project you control, separate from the local desk and archive databases. Back it up first. Check [check-live-timing.sql](../supabase/check-live-timing.sql) before making changes. If all seven checks pass, the contract is already installed. Apply only the missing migrations **once**, in order, using the project's own migration workflow or SQL Editor. Never run `tests/postgres`, the desk migrations or an unconditional `db push` against an existing Bolt project.
+Use a project you control, separate from the local desk and archive databases. Back it up first. Check [check-live-timing.sql](../supabase/check-live-timing.sql) before making changes. If all six checks pass, the contract is already installed. Apply only the missing migrations **once**, in order, using the project's own migration workflow or SQL Editor. Never run `tests/postgres`, the desk migrations or an unconditional `db push` against an existing Bolt project.
 
-- **New, empty spectator project:** start with [the original v1 migration](../supabase/migrations/20261225151204_live_marathon.sql), then apply the two upgrades below.
-- **Existing v1 desk view or compatible Bolt v1 table:** apply [operator management](../supabase/migrations/20261225180049_live_operator_management.sql) followed by [the board adapter](../supabase/migrations/20261225180053_bolt_live_boards.sql). **Do not run the original migration on an existing table.** The adapter retains the table, current boards, revisions and Realtime publication. It narrows the three existing Bolt write policies to assigned operators and superadmins; public reads stay available. Check the table and its policies against the adapter before upgrading a different schema.
+- **New, empty spectator project:** start with [the original v1 migration](../supabase/migrations/20261225151204_live_marathon.sql), then apply the later upgrades in filename order, ending with [publishable-key publication](../supabase/migrations/20261225221000_live_publishable_key.sql).
+- **Existing v1 desk view or compatible Bolt v1 table:** apply [operator management](../supabase/migrations/20261225180049_live_operator_management.sql), then [the board adapter](../supabase/migrations/20261225180053_bolt_live_boards.sql), then [publishable-key publication](../supabase/migrations/20261225221000_live_publishable_key.sql). **Do not run the original migration on an existing table.** The adapter retains the table, current boards, revisions and Realtime publication. Public reads stay available. The last migration lets the publishable key list registered banen and call `publish_live_timing`. Direct inserts and updates on the board tables stay closed.
 
 Use Postgres 15+ with the Data API enabled, `public` exposed and `live_private` **not exposed**. Allow public Realtime Broadcast channels for refresh hints. Never add the private tables to a Postgres Changes publication.
 
@@ -38,21 +33,21 @@ The Bolt upgrade registers current board slugs and existing race venues or locat
 
 Rider names are off by default. Only the project owner should enable `allow_names` when permitted. The desk operator must also opt in per publication. Before withdrawing permission, hide or republish the board without names. The standalone view masks a named snapshot when permission is off, but changing the setting does not erase an existing Bolt table row.
 
-### Signed in but no baan list?
+### Connected but no baan list?
 
-The website login and the desk's publishing permission are separate. **Aangemeld als** means that Supabase Auth accepted the sign-in. The next step is a read of `public.live_operator_venues`; it does not publish anything and does not require a loaded race. Earlier builds could display *Publicatie geweigerd* for this read.
+**Verbinden** reads `public.live_publish_venues` with the publishable key. It does not publish anything and does not require a loaded race.
 
-1. Check that the project URL and publishable key are from the **same Supabase project** as the site. In its SQL Editor run [check-live-timing.sql](../supabase/check-live-timing.sql). It is read-only; all seven checks should be `true` for the latest contract. Older v1 installations can still publish without the management API.
-2. **HTTP 404**: make sure the Data API is enabled and `public` is exposed. Check the installation path above. **HTTP 400/406**: compare the view's columns with the migration. **HTTP 403**: check the migration's explicit `authenticated` grants. Do not rerun the entire migration over a partial installation, expose `live_private`, disable RLS or use an admin key. For objects recently added but not visible in PostgREST, run `notify pgrst, 'reload schema';` in the SQL Editor.
-3. **Geen baan toegewezen** means the query succeeded with no rows visible. Have the superadmin verify the specific account in **Operators beheren**. Signing in does not automatically make someone an operator.
-4. Choose **Banen opnieuw laden** after the fix. If the session has expired, sign out and sign back in. Never share a password, refresh token or privileged key when reporting errors.
+1. Check that the project URL and publishable key are from the **same Supabase project** as the site. In its SQL Editor run [check-live-timing.sql](../supabase/check-live-timing.sql). It is read-only; all six checks should be `true` for the latest contract.
+2. **HTTP 404**: make sure the Data API is enabled and `public` is exposed. Check the installation path above. **HTTP 400/406**: compare the view's columns with the migration. **HTTP 403**: check the migration's explicit grants for the publishable key. Do not rerun the entire migration over a partial installation, expose `live_private`, disable RLS or use an admin key. For objects recently added but not visible in PostgREST, run `notify pgrst, 'reload schema';` in the SQL Editor.
+3. **Geen baan geregistreerd** means the query succeeded with no rows. Register the baan in `public.live_venues`.
+4. Choose **Banen opnieuw laden** after the fix. Never share a privileged key when reporting errors.
 
 ## 2. Publish from the desktop
 
 - Open **Live Marathon**. Set the project URL (`https://<project-ref>.supabase.co`) and publishable `sb_publishable_…` key from the Supabase **Connect** dialog. Optionally set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in the desk's `.env`. Plain HTTP is allowed only for a local development stack on loopback. Never use a database password, `sb_secret_…` or `service_role` as a project key.
-- Load the event and race. Sign in, choose the assigned baan, check the event/race **and target** and confirm. **Start publicatie** replaces the current board for that venue. Use a dedicated test venue for practice. It is possible to publish an idle start list before timing starts.
-- A confirmed **versie** is the server acknowledgment, not just a TCP connection. Committed changes are batched, with up to four updates per second and a 15-second heartbeat until finish. **Stoppen en afmelden** disconnects, retaining the last confirmed snapshot. **Bord verbergen** publishes a blank board: wait for the server's confirmation before leaving. Stop publishing before changing the active race.
-- A connection failure never stops local timing. During a session the publisher retries with backoff, repeats a possibly committed request idempotently, then sends the latest state. A conflicting revision stops the publisher rather than overwriting another operator. On app restart or sign-out, the session and unsent queue are gone; reload the local race, sign in and publish again. This is a live board, not a remote archive.
+- Load the event and race. Choose **Verbinden**, choose the baan, check the event/race **and target** and confirm. **Start publicatie** replaces the current board for that venue. Use a dedicated test venue for practice. It is possible to publish an idle start list before timing starts.
+- A confirmed **versie** is the server acknowledgment, not just a TCP connection. Committed changes are batched, with up to four updates per second and a 15-second heartbeat until finish. **Stoppen** disconnects, retaining the last confirmed snapshot. **Bord verbergen** publishes a blank board: wait for the server's confirmation before leaving. Stop publishing before changing the active race.
+- A connection failure never stops local timing. During a session the publisher retries with backoff, repeats a possibly committed request idempotently, then sends the latest state. A conflicting revision stops the publisher rather than overwriting another desk. On app restart, the unsent queue is gone; reload the local race, connect and publish again. This is a live board, not a remote archive.
 
 ## 3. Connect Bolt.new
 
@@ -117,7 +112,7 @@ Raw REST returns an array. `getBoard(slug)` returns one object or `null` if no b
 - **Clock:** use `raceClockMs(snapshot)` in a local timer. Only `started` advances. `isStale` reports lost contact after 45 seconds without an update (excluding final results). Keep the last good data and mark it stale instead of inventing positions. Store ISO timestamps and render wall-clock times with `Europe/Amsterdam`.
 - **Realtime:** public Broadcast topic `baan:<venue_slug>`, event `stand`, payload `{ revision }`. Anyone may send a public-channel hint. **Never render a Broadcast payload as a result.** The helper coalesces notifications and reads authoritative state over the read-only API. It refetches on join/rejoin and every 15 seconds as a fallback, so a missed WebSocket message does not lose results.
 
-The desk signs in with Supabase Auth and selects a target from `GET /rest/v1/live_operator_venues`. Only the desk should publish using `POST /rest/v1/rpc/publish_live_timing`. The RPC accepts `p_venue`, `p_expected` (revision), `p_request` (UUID) and `p_snapshot` (v1 object or SQL null). It returns the confirmed revision. A retry of the last request with the same ID and body returns the same revision. HTTP 403 means no assignment, 409 means a competing write, 400 can indicate an invalid or oversized snapshot (512 KiB limit). Do not add publishing to the website.
+The desk selects a target from `GET /rest/v1/live_publish_venues` with the publishable key and no user login. Only the desk should publish using `POST /rest/v1/rpc/publish_live_timing`. The RPC accepts `p_venue`, `p_expected` (revision), `p_request` (UUID) and `p_snapshot` (v1 object or SQL null). It returns the confirmed revision. A retry of the last request with the same ID and body returns the same revision. HTTP 403 means the publishable-key migration is missing or the venue is unknown, 409 means a competing write, 400 can indicate an invalid or oversized snapshot (512 KiB limit). Do not add publishing to the website.
 
 ## Commissioning checklist
 

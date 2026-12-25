@@ -124,7 +124,7 @@ fn desk_output_matches_bolt_and_drops_private_data() {
 }
 
 #[tokio::test]
-async fn rejects_non_supabase_urls_and_privileged_keys_before_login() {
+async fn rejects_non_supabase_urls_and_privileged_keys_before_connecting() {
     for (url, key) in [
         ("http://example.supabase.co", "sb_publishable_test"),
         (
@@ -135,13 +135,13 @@ async fn rejects_non_supabase_urls_and_privileged_keys_before_login() {
         ("https://example.supabase.co", "sb_secret_test"),
     ] {
         assert!(matches!(
-            Operator::login(url, key, "a", "b").await,
+            Board::connect(url, key).await,
             Err(Error::Stop(_))
         ));
     }
 }
 
-// A loopback HTTP peer for the Auth / PostgREST client, not an external project.
+// A loopback HTTP peer for the PostgREST client, not an external project.
 async fn request(
     listener: &TcpListener,
     path: &str,
@@ -156,6 +156,7 @@ async fn request(
     }
     assert!(lines.starts_with(path), "expected {path}");
     assert!(lines.contains("apikey: sb_publishable_test"));
+    assert!(!lines.to_ascii_lowercase().contains("authorization:"));
     let length = lines
         .lines()
         .find_map(|l| l.strip_prefix("content-length: "))
@@ -181,228 +182,11 @@ async fn request(
     (lines, data)
 }
 
-async fn operator_rpc(
-    listener: &TcpListener,
-    token: &str,
-    name: &str,
-    args: Value,
-    status: &str,
-    reply: Value,
-) {
-    let path = format!("POST /rest/v1/rpc/{name} ");
-    let (headers, body) = request(listener, &path, status, reply).await;
-    assert!(headers.contains(&format!("authorization: Bearer {token}\r\n")));
-    assert!(headers.contains("content-type: application/json"));
-    assert_eq!(body, args);
-}
-
-async fn serve_login(listener: &TcpListener, expires: u64, status: &str, role: Value) {
-    request(
-        listener,
-        "POST /auth/v1/token?grant_type=password",
-        "200 OK",
-        json!({"access_token":"session","refresh_token":"local","expires_in":expires}),
-    )
-    .await;
-    request(
-        listener,
-        "GET /rest/v1/live_operator_venues?",
-        "200 OK",
-        json!([
-            {"slug":"noord","name":"Noord","allow_names":false,"revision":6},
-            {"slug":"zuid","name":"Zuid","allow_names":true,"revision":4},
-            {"slug":"west","name":"West","allow_names":false,"revision":0},
-        ]),
-    )
-    .await;
-    operator_rpc(
-        listener,
-        "session",
-        "live_is_superadmin",
-        json!({}),
-        status,
-        role,
-    )
-    .await;
-}
-
 #[tokio::test]
-async fn only_an_explicit_superadmin_response_enables_management() {
-    for (status, role) in [
-        ("200 OK", json!(false)),
-        ("200 OK", json!({"superadmin":true})),
-        ("503 Unavailable", json!({"message":"private server text"})),
-    ] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let peer = tokio::spawn(async move {
-            serve_login(&listener, 3600, status, role).await;
-            // There must be no management traffic before this venue retry.
-            request(
-                &listener,
-                "GET /rest/v1/live_operator_venues?",
-                "200 OK",
-                json!([{"slug":"new","name":"Nieuw","allow_names":false,"revision":0}]),
-            )
-            .await;
-            operator_rpc(
-                &listener,
-                "session",
-                "live_is_superadmin",
-                json!({}),
-                "200 OK",
-                json!(true),
-            )
-            .await;
-        });
-        timeout(Duration::from_secs(5), async {
-            let mut operator =
-                Operator::login(&url, "sb_publishable_test", "desk@example.test", "test")
-                    .await
-                    .unwrap();
-            assert!(!operator.is_superadmin());
-            assert_eq!(operator.venues.as_ref().unwrap().len(), 3);
-            assert!(operator.list_operators().await.is_err());
-            assert!(operator
-                .assign_operator("operator@example.test", "west")
-                .await
-                .is_err());
-            assert!(operator.remove_operator(Uuid::nil(), None).await.is_err());
-            let updated = operator.reload_venues().await.unwrap();
-            assert!(updated.is_superadmin());
-            assert_eq!(updated.venues.unwrap()[0].slug, "new");
-            peer.await.unwrap();
-        })
-        .await
-        .unwrap();
-    }
-}
-
-#[tokio::test]
-async fn superadmin_manages_assignments_with_one_renewed_session_before_publication() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let user = Uuid::new_v4();
-    let email = "operator@example.test";
-    let peer = tokio::spawn(async move {
-        serve_login(&listener, 5, "200 OK", json!(true)).await;
-        let (_, refresh) = request(
-            &listener,
-            "POST /auth/v1/token?grant_type=refresh_token",
-            "200 OK",
-            json!({"access_token":"renewed","refresh_token":"next","expires_in":3600}),
-        )
-        .await;
-        assert_eq!(refresh, json!({"refresh_token":"local"}));
-
-        let rows = json!([
-            {"user_id":user,"email":email,"venue_slug":"noord","venue_name":"Noord"},
-            {"user_id":user,"email":email,"venue_slug":"zuid","venue_name":"Zuid"},
-        ]);
-        let assign = json!({"p_email":email,"p_venue":"west"});
-        let private = json!({"message":"private server text"});
-        for (name, args, status, reply) in [
-            ("live_list_operators", json!({}), "200 OK", rows),
-            (
-                "live_assign_operator",
-                assign.clone(),
-                "400 Bad Request",
-                private.clone(),
-            ),
-            (
-                "live_assign_operator",
-                assign.clone(),
-                "200 OK",
-                json!(true),
-            ),
-            ("live_assign_operator", assign, "200 OK", json!(false)),
-            (
-                "live_remove_operator",
-                json!({"p_user":user,"p_venue":"noord"}),
-                "200 OK",
-                json!(1),
-            ),
-            (
-                "live_remove_operator",
-                json!({"p_user":user,"p_venue":null}),
-                "200 OK",
-                json!(2),
-            ),
-            ("live_list_operators", json!({}), "403 Forbidden", private),
-        ] {
-            operator_rpc(&listener, "renewed", name, args, status, reply).await;
-        }
-        request(
-            &listener,
-            "GET /rest/v1/live_operator_venues?",
-            "200 OK",
-            json!([]),
-        )
-        .await;
-        operator_rpc(
-            &listener,
-            "renewed",
-            "live_is_superadmin",
-            json!({}),
-            "200 OK",
-            json!(false),
-        )
-        .await;
-    });
-    timeout(Duration::from_secs(5), async {
-        let mut operator =
-            Operator::login(&url, "sb_publishable_test", "desk@example.test", "test")
-                .await
-                .unwrap();
-        assert!(operator.is_superadmin());
-        assert_eq!(operator.venues.as_ref().unwrap().len(), 3);
-        let rows = operator.list_operators().await.unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].user_id, user);
-        assert_eq!(rows[0].email, email);
-        assert_eq!(rows[0].venue_slug, "noord");
-        assert_eq!(rows[0].venue_name, "Noord");
-        let error = operator
-            .assign_operator(email, "west")
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("bevestigd"));
-        assert!(!error.contains("private server text"));
-        assert!(operator
-            .assign_operator(&format!(" {email} "), "west")
-            .await
-            .unwrap());
-        assert!(!operator.assign_operator(email, "west").await.unwrap());
-        assert_eq!(
-            operator.remove_operator(user, Some("noord")).await.unwrap(),
-            1
-        );
-        assert_eq!(operator.remove_operator(user, None).await.unwrap(), 2);
-        let denied = operator.list_operators().await.err().unwrap().to_string();
-        assert!(denied.contains("operatorbeheer"));
-        assert!(!denied.contains("private server text"));
-        let revoked = operator.reload_venues().await.unwrap();
-        assert!(!revoked.is_superadmin());
-        assert!(revoked.venues.is_err());
-        peer.await.unwrap();
-    })
-    .await
-    .unwrap();
-}
-
-#[tokio::test]
-async fn sign_in_survives_missing_or_unassigned_venues_without_another_password_grant() {
+async fn venue_lookup_uses_only_the_publishable_key() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let peer = tokio::spawn(async move {
-        request(
-            &listener,
-            "POST /auth/v1/token?grant_type=password",
-            "200 OK",
-            json!({"access_token": "session", "refresh_token": "local", "expires_in": 3600}),
-        )
-        .await;
         for (status, body) in [
             (
                 "404 Not Found",
@@ -416,39 +200,26 @@ async fn sign_in_survives_missing_or_unassigned_venues_without_another_password_
                 json!([{"slug":"test","name":"Test","allow_names":false,"revision":0}]),
             ),
         ] {
-            let (headers, _) = request(
-                &listener,
-                "GET /rest/v1/live_operator_venues?",
-                status,
-                body,
-            )
-            .await;
-            assert!(headers.contains("authorization: Bearer session"));
-            operator_rpc(
-                &listener,
-                "session",
-                "live_is_superadmin",
-                json!({}),
-                "404 Not Found",
-                json!({"code":"PGRST202"}),
-            )
-            .await;
+            request(&listener, "GET /rest/v1/live_publish_venues?", status, body).await;
         }
     });
     timeout(Duration::from_secs(5), async {
-        let mut operator =
-            Operator::login(&url, "sb_publishable_test", "desk@example.test", "test")
+        for expected in [
+            "HTTP 404",
+            "HTTP 403",
+            "HTTP 400",
+            "Geen baan geregistreerd",
+        ] {
+            let error = Board::connect(&url, "sb_publishable_test")
                 .await
-                .unwrap();
-        assert!(!operator.is_superadmin());
-        for expected in ["HTTP 404", "HTTP 403", "HTTP 400", "Geen baan toegewezen"] {
-            let message = operator.venues.as_ref().err().unwrap().to_string();
-            assert!(message.contains(expected), "{message}");
-            assert!(!message.contains("private server text"));
-            assert!(!message.contains("Publicatie geweigerd"));
-            operator = operator.reload_venues().await.unwrap();
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("private server text"));
         }
-        assert_eq!(operator.venues.unwrap()[0].slug, "test");
+        let board = Board::connect(&url, "sb_publishable_test").await.unwrap();
+        assert_eq!(board.venues[0].slug, "test");
         peer.await.unwrap();
     })
     .await
@@ -456,69 +227,19 @@ async fn sign_in_survives_missing_or_unassigned_venues_without_another_password_
 }
 
 #[tokio::test]
-async fn failed_authentication_does_not_request_venues_or_expose_server_text() {
+async fn publish_retry_coalescing_and_confirmed_hide_need_no_login() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let peer = tokio::spawn(async move {
         request(
             &listener,
-            "POST /auth/v1/token?grant_type=password",
-            "400 Bad Request",
-            json!({"message": "private details"}),
-        )
-        .await;
-    });
-    let error = Operator::login(&url, "sb_publishable_test", "desk@example.test", "test")
-        .await
-        .err()
-        .unwrap();
-    assert!(error.to_string().contains("Aanmelden mislukt"));
-    assert!(!error.to_string().contains("private details"));
-    peer.await.unwrap();
-}
-
-#[tokio::test]
-async fn refresh_retry_coalescing_and_confirmed_hide() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let peer = tokio::spawn(async move {
-        let (_, auth) = request(
-            &listener,
-            "POST /auth/v1/token?grant_type=password",
-            "200 OK",
-            json!({"access_token":"first","refresh_token":"one","expires_in":5}),
-        )
-        .await;
-        assert_eq!(auth, json!({"email":"desk@example.test","password":"test"}));
-        let (headers, _) = request(
-            &listener,
-            "GET /rest/v1/live_operator_venues?",
+            "GET /rest/v1/live_publish_venues?",
             "200 OK",
             json!([{"slug":"testbaan","name":"Testbaan","allow_names":false,"revision":6}]),
         )
         .await;
-        assert!(headers.contains("authorization: Bearer first"));
-        // A project without the optional management migration can still publish.
-        operator_rpc(
-            &listener,
-            "first",
-            "live_is_superadmin",
-            json!({}),
-            "404 Not Found",
-            json!({"code":"PGRST202"}),
-        )
-        .await;
-        let (_, refresh) = request(
-            &listener,
-            "POST /auth/v1/token?grant_type=refresh_token",
-            "200 OK",
-            json!({"access_token":"second","refresh_token":"two","expires_in":3600}),
-        )
-        .await;
-        assert_eq!(refresh["refresh_token"], "one");
         let rpc = "POST /rest/v1/rpc/publish_live_timing";
-        let (headers, body) = request(&listener, rpc, "503 Unavailable", json!({})).await;
-        assert!(headers.contains("authorization: Bearer second"));
+        let (_, body) = request(&listener, rpc, "503 Unavailable", json!({})).await;
         assert_eq!(body["p_expected"], 6);
         assert_eq!(body["p_venue"], "testbaan");
         assert!(body["p_snapshot"]["standings"][0]["name"].is_null());
@@ -532,11 +253,8 @@ async fn refresh_retry_coalescing_and_confirmed_hide() {
     });
     timeout(Duration::from_secs(7), async {
         let (mut view, _) = race_view();
-        let operator = Operator::login(&url, "sb_publishable_test", "desk@example.test", "test")
-            .await
-            .unwrap();
-        assert!(!operator.is_superadmin());
-        let mut feed = Publisher::start(&Handle::current(), operator, 0, true, &view).unwrap();
+        let board = Board::connect(&url, "sb_publishable_test").await.unwrap();
+        let mut feed = Publisher::start(&Handle::current(), board, 0, true, &view).unwrap();
         feed.state
             .wait_for(|s| matches!(s, Status::Reconnecting { .. }))
             .await

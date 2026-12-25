@@ -10,6 +10,7 @@ check_install() {
         -f tests/postgres/supabase_stubs.sql -f "$base" \
         -f supabase/migrations/20261225180049_live_operator_management.sql \
         -f supabase/migrations/20261225180053_bolt_live_boards.sql \
+        -f supabase/migrations/20261225221000_live_publishable_key.sql \
         "$@" -f tests/postgres/operators.sql -f supabase/check-live-timing.sql
 }
 

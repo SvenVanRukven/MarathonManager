@@ -4,7 +4,7 @@ Native Rust race desk for marathon speed skating on Windows and Linux. The opera
 
 **Building the spectator site in Bolt.new?** Start with [the Supabase setup and API contract](docs/live-timing.md). The website only needs the [TypeScript reader](bolt/liveTiming.ts) and a publishable key. [Copy this prompt into Bolt](bolt/BOLT-PROMPT.md). No website or browser server is needed for the desktop.
 
-**Managing operators?** Sign in as the Live Marathon superadmin and open **Live Marathon → Operators beheren** before starting publication. Assign a confirmed account to one or more banen, or revoke one or all assignments without deleting the account. The superadmin has automatic access to every registered baan. For the private web event manager, use the [separate Bolt prompt](bolt/BOLT-OPERATORS-PROMPT.md) and [operator API](bolt/liveOperators.ts). If Bolt already has a `live_boards` table, follow the [upgrade path](docs/live-timing.md#installing-on-another-project), never the fresh-install migration.
+**Publishing Live Marathon?** Open **Live Marathon**, enter the Supabase project URL and the publishable key, then choose the baan. The desk does not ask for an email address or password. Anyone who has that publishable key can replace a live board, so treat the key as the publishing credential. For the private web event manager, use the [separate Bolt prompt](bolt/BOLT-OPERATORS-PROMPT.md) and [operator API](bolt/liveOperators.ts). If Bolt already has a `live_boards` table, follow the [upgrade path](docs/live-timing.md#installing-on-another-project), never the fresh-install migration.
 
 **Trying it without hardware?** Open **Overzicht → Oefenwedstrijd → Oefenwedstrijd aanmaken**, then **Wedstrijd → Start** and **Tijdwaarneming → Start oefensimulator · 10×**. Watch five fictional riders on **Wedstrijd** or **Live Marathon**. This creates a new local event, not an online broadcast.
 
@@ -72,7 +72,7 @@ The app applies `migrations/local.sql` on startup. It only contacts and migrates
 3. **Deelnemers**: add, edit or remove entries before **Begin**. Use unique relation numbers, bibs and transponders; separate spare chips with commas. Select **Uit archief** to pull an existing rider. Already-raced riders are protected.
 4. **Wedstrijd**: switch on **Actief**, then **Begin · Verwerken → Start**. Connect the finish feed between Begin and Start. Use **Stil leggen** and **Hervatten** to pause and resume. **Gemist +1** adds a manual crossing. While paused, click a counted crossing under **Doorkomsten** to exclude or restore it. **Baanbeeld** estimates positions for up to one measured lap, without changing the standings.
 5. **Tijdwaarneming**: connect a supported feed, simulate laps or replay a file. **Premiebel** and **Premie vastleggen** on **Wedstrijd** record the announcement and the actual ordered bibs. See [race rules](docs/race-rules.md) for scoring boundaries.
-6. **Live Marathon** shows local results even without Supabase. Publishing is off until a signed-in operator explicitly confirms a baan. The independent service never uses a legacy third-party publisher.
+6. **Live Marathon** shows local results even without Supabase. Publishing is off until the desk connects with the project URL and publishable key and explicitly confirms a baan. The independent service never uses a legacy third-party publisher.
 7. **Finish** or auto finish stores the results locally. **Uitslag** exports the finish table and can synchronize the completed event to **Archief**.
 
 ## Local exports
