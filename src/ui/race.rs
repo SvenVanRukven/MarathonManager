@@ -65,9 +65,17 @@ impl DeskApp {
                         let active = self.view.active;
                         let started = self.view.phase == "started";
                         if self.view.phase == "finished" {
-                            if ui.add(action("Bekijk uitslag")).clicked() {
-                                self.page = Page::Results;
-                            }
+                            ui.horizontal(|ui| {
+                                if ui.add(action("Bekijk uitslag")).clicked() {
+                                    self.page = Page::Results;
+                                }
+                                if ui
+                                    .add_enabled(self.can_switch(), secondary("Opnieuw starten"))
+                                    .clicked()
+                                {
+                                    self.open(Dialog::Restart);
+                                }
+                            });
                             return;
                         }
                         // Reserve a separate position before Start so a second
@@ -505,7 +513,7 @@ impl DeskApp {
     pub(super) fn race_dialog(&mut self, ui: &mut Ui, dialog: Dialog) {
         if dialog == Dialog::Finish {
             ui.label(bold("Wedstrijd finishen?", 22.));
-            ui.label("De overgebleven rijders worden geklasseerd en de uitslag wordt opgeslagen. Deze wedstrijd kan daarna niet opnieuw starten.");
+            ui.label("De overgebleven rijders worden geklasseerd en de uitslag wordt opgeslagen. Daarna kun je het evenement opnieuw starten of een nieuw evenement maken.");
         } else {
             ui.label(bold("Premie vastleggen", 22.));
             ui.label(format!(

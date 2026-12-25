@@ -44,6 +44,7 @@ enum Page {
 enum Dialog {
     Event,
     Race,
+    Restart,
     Practice,
     Rider,
     Pull,
@@ -186,12 +187,26 @@ impl DeskApp {
     }
 
     fn can_switch(&self) -> bool {
-        self.live.publisher.is_none() && !self.timing.running() && self.view.phase != "started"
+        // A finished race may still be publishing its final board. Switching
+        // then stops that publication and leaves the last snapshot on the site.
+        self.view.phase != "started"
+            && !self.timing.running()
+            && (self.live.publisher.is_none() || self.view.phase == "finished")
+    }
+
+    fn prepare_switch(&mut self) -> bool {
+        if !self.can_switch() {
+            self.error("Leg de wedstrijd stil en stop de verbindingen vóór het wisselen.");
+            return false;
+        }
+        if self.view.phase == "finished" {
+            self.live.publisher = None;
+        }
+        true
     }
 
     fn load(&mut self, event: Uuid) {
-        if !self.can_switch() {
-            self.error("Leg de wedstrijd stil en stop de verbindingen vóór het wisselen.");
+        if !self.prepare_switch() {
             return;
         }
         if self.run(async move |d| d.load_event(event).await) {
@@ -443,7 +458,9 @@ impl DeskApp {
                 if let Some(id) = load_event {
                     self.load(id);
                 } else if let Some((event_id, race_id)) = load_race {
-                    self.run(async move |d| d.load_race(event_id, race_id).await);
+                    if self.prepare_switch() {
+                        self.run(async move |d| d.load_race(event_id, race_id).await);
+                    }
                 }
             });
     }
@@ -492,7 +509,7 @@ impl DeskApp {
                     self.banner(ui);
                 }
                 match dialog {
-                    Dialog::Event | Dialog::Race | Dialog::Practice => {
+                    Dialog::Event | Dialog::Race | Dialog::Practice | Dialog::Restart => {
                         self.event_dialog(ui, dialog)
                     }
                     Dialog::Rider | Dialog::Pull | Dialog::Delete(_) => {

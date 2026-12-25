@@ -73,7 +73,7 @@ The app applies `migrations/local.sql` on startup. It only contacts and migrates
 4. **Wedstrijd**: switch on **Actief**, then **Begin · Verwerken → Start**. Connect the finish feed between Begin and Start. Use **Stil leggen** and **Hervatten** to pause and resume. **Gemist +1** adds a manual crossing. While paused, click a counted crossing under **Doorkomsten** to exclude or restore it. **Baanbeeld** estimates positions for up to one measured lap, without changing the standings.
 5. **Tijdwaarneming**: connect a supported feed, simulate laps or replay a file. **Premiebel** and **Premie vastleggen** on **Wedstrijd** record the announcement and the actual ordered bibs. See [race rules](docs/race-rules.md) for scoring boundaries.
 6. **Live Marathon** shows local results even without Supabase. Publishing is off until the desk connects with the project URL and publishable key and explicitly confirms a baan. The independent service never uses a legacy third-party publisher.
-7. **Finish** or auto finish stores the results locally. **Uitslag** exports the finish table and can synchronize the completed event to **Archief**.
+7. **Finish** or auto finish stores the results locally. **Uitslag** exports the finish table and can synchronize the completed event to **Archief**. After finish, **Opnieuw starten** opens a new race in the same event, and **Nieuw evenement** creates a separate event.
 
 ## Local exports
 

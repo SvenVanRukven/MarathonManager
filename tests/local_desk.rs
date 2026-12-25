@@ -331,6 +331,39 @@ async fn replay_and_new_race_keep_previous_results_and_archive_is_explicit() -> 
 
 #[tokio::test]
 #[ignore = "requires a disposable pg_virtualenv cluster"]
+async fn finished_race_can_restart_without_erasing_the_result() -> Result<()> {
+    let mut desk = desk(2, 2).await?;
+    assert!(desk.restart_finished().await.is_err());
+    desk.update_settings(RaceSettingsPatch {
+        lap_length_m: Some(333),
+        start_at_finish: Some(false),
+        ..Default::default()
+    })
+    .await?;
+    desk.begin().await?;
+    desk.start().await?;
+    desk.finish().await?;
+    let finished = desk.view().await?;
+    let finished_id = finished.race.as_ref().unwrap().id;
+    let event_id = finished.event.as_ref().unwrap().id;
+    assert_eq!(finished.results.len(), 2);
+    assert!(desk.restart_finished().await.is_ok());
+    let restarted = desk.view().await?;
+    let race = restarted.race.as_ref().unwrap();
+    assert_eq!(race.name, "Wedstrijd 2");
+    assert_eq!(restarted.phase, "idle");
+    assert_eq!(race.planned_laps, 2);
+    assert_eq!(race.lap_length_m, 333);
+    assert!(!race.start_at_finish);
+    assert_eq!(restarted.riders.len(), 2);
+    assert!(restarted.results.is_empty());
+    desk.load_race(event_id, finished_id).await?;
+    assert_eq!(desk.view().await?.results.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable pg_virtualenv cluster"]
 async fn roster_settings_decoder_and_ordered_sprints_are_race_scoped() -> Result<()> {
     let mut desk = desk(3, 3).await?;
     let view = desk.view().await?;

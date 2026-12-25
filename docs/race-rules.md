@@ -4,7 +4,7 @@ These are the desk's own operational rules, not official KNSB classification or 
 
 ## Start and laps
 
-- **Begin · Verwerken** freezes the start list for one race. Only signed-on competitors start. A finished race cannot be reset; create another race in **IJsbaan**.
+- **Begin · Verwerken** freezes the start list for one race. Only signed-on competitors start. A finished race keeps its result. **Opnieuw starten** opens a new race in the same event with the same roster and rink settings. **Nieuw evenement** starts a separate event.
 - **Start** starts the clock. **Stil leggen** pauses it and **Hervatten** resumes it, including after reopening. Race times, lap times and gaps exclude pauses. Timestamps are stored as UTC instants and displayed in Amsterdam time; `+` indicates race-relative time. During accelerated replay the displayed race clock is never earlier than the last measured lap.
 - While the race is running, the desk wakes the native window for the next display frame, independently of mouse or keyboard input. That keeps the millisecond clocks on **Wedstrijd** and **Live Marathon**, and the moving **Baanbeeld**, drawing in real time. The clock is calculated from elapsed time, never from the number of frames. The built-in 10× simulator supplies its own playback timeline between crossings. The display does not determine a rider's stored time, missed passings or finish order.
 - **Start bij finish** on: the first valid crossing completes lap 1. Off: the first crossing sets a baseline (`startmeting`), and the next completes lap 1. The total time still begins at Start.
