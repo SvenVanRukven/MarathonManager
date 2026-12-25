@@ -1,3 +1,4 @@
+mod boards;
 pub mod db;
 pub mod deelnemers;
 pub mod desk;

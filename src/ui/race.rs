@@ -154,9 +154,15 @@ impl DeskApp {
         let height = (ui.ctx().content_rect().height() - 554.).max(140.);
         card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                for (i, label) in ["Huidige stand", "Doorkomsten", "Premies", "Logboek"]
-                    .iter()
-                    .enumerate()
+                for (i, label) in [
+                    "Huidige stand",
+                    "Doorkomsten",
+                    "Premies",
+                    "Logboek",
+                    "Baanbeeld",
+                ]
+                .iter()
+                .enumerate()
                 {
                     if tab(ui, *label, self.race.panel == i) {
                         self.race.panel = i;
@@ -168,6 +174,7 @@ impl DeskApp {
                 0 => self.stand_table(ui, height),
                 1 => self.passing_table(ui, height, false),
                 2 => self.sprint_table(ui),
+                4 => track::show(ui, &self.view, self.show_names, height),
                 _ => {
                     let events = &self.view.race_events;
                     table(

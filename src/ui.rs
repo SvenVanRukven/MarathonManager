@@ -1,5 +1,6 @@
 //! Native race-day workspace. The UI renders a snapshot of the local desk.
 //! The clock, network state and navigation do not trigger database reloads.
+mod boards;
 mod event;
 mod output;
 mod people;
@@ -7,6 +8,7 @@ mod publication;
 mod race;
 mod style;
 mod timing;
+mod track;
 
 use std::time::{Duration, Instant};
 
@@ -32,6 +34,7 @@ enum Page {
     Race,
     Results,
     Timing,
+    Boards,
     Live,
     Archive,
 }
@@ -69,6 +72,7 @@ pub struct DeskApp {
     roster: people::Roster,
     race: race::RaceControls,
     timing: timing::Timing,
+    boards: boards::BoardControls,
     live: publication::LiveControls,
     export_job: Option<output::ExportJob>,
     show_names: bool,
@@ -91,6 +95,7 @@ impl DeskApp {
             roster: Default::default(),
             race: Default::default(),
             timing: Default::default(),
+            boards: Default::default(),
             live: Default::default(),
             export_job: None,
             show_names: true,
@@ -112,6 +117,7 @@ impl DeskApp {
         let switched = self.view.race.as_ref().map(|r| r.id) != view.race.as_ref().map(|r| r.id);
         if switched {
             self.timing.disconnect();
+            self.boards.disconnect();
             self.live.reset_race();
             self.roster.reset_race();
             self.race = Default::default();
@@ -215,6 +221,7 @@ impl DeskApp {
                             .color(WHITE),
                     );
                 });
+                let compact = ui.available_height() < 680.;
                 for (group, items) in [
                     (
                         "WEDSTRIJDDAG",
@@ -230,12 +237,13 @@ impl DeskApp {
                         "BEHEER",
                         &[
                             (Page::Timing, icon::PULSE, "Tijdwaarneming"),
+                            (Page::Boards, icon::MONITOR, "Borden"),
                             (Page::Live, icon::BROADCAST, "Live Marathon"),
                             (Page::Archive, icon::ARCHIVE, "Archief"),
                         ][..],
                     ),
                 ] {
-                    ui.add_space(24.);
+                    ui.add_space(if compact { 14. } else { 24. });
                     ui.label(
                         eyebrow(format!("   {group}")).color(Color32::from_rgb(138, 162, 200)),
                     );
@@ -243,7 +251,7 @@ impl DeskApp {
                     for &(page, glyph, text) in items {
                         let selected = self.page == page;
                         let (rect, response) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), 42.),
+                            vec2(ui.available_width(), if compact { 37. } else { 42. }),
                             egui::Sense::click(),
                         );
                         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -505,7 +513,7 @@ impl eframe::App for DeskApp {
         let running = self.view.phase == "started";
         ctx.request_repaint_after(Duration::from_millis(if running || self.timing.running() {
             40
-        } else if self.live.busy() || self.export_job.is_some() {
+        } else if self.live.busy() || self.boards.busy() || self.export_job.is_some() {
             200
         } else {
             1000
@@ -533,6 +541,7 @@ impl eframe::App for DeskApp {
         if self.view.loaded {
             self.view.clock = format_gap_ms(self.view.elapsed_ms(Utc::now()));
         }
+        self.boards.tick(&self.view);
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
@@ -558,7 +567,11 @@ impl eframe::App for DeskApp {
                         if !self.view.loaded
                             && !matches!(
                                 self.page,
-                                Page::Home | Page::Archive | Page::Timing | Page::Live
+                                Page::Home
+                                    | Page::Archive
+                                    | Page::Timing
+                                    | Page::Boards
+                                    | Page::Live
                             )
                         {
                             self.need_event(ui);
@@ -571,6 +584,7 @@ impl eframe::App for DeskApp {
                             Page::Race => self.race_page(ui),
                             Page::Results => self.results(ui),
                             Page::Timing => self.timing_page(ui),
+                            Page::Boards => self.boards.show(ui, &self.view),
                             Page::Live => self.live_page(ui),
                             Page::Archive => self.archive(ui),
                         }
