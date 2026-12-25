@@ -26,6 +26,11 @@ class LinuxPackage(unittest.TestCase):
             self.assertFalse((app / "Cargo.toml").exists())
             self.assertFalse((app / ".env").exists())
             self.assertTrue((app / "supabase/check-live-timing.sql").is_file())
+            self.assertTrue((app / "docs/apparatuur.md").is_file())
+            self.assertTrue((app / "adapters/x2/reader.cpp").is_file())
+            self.assertTrue((app / "adapters/x2/CMakeLists.txt").is_file())
+            self.assertFalse(list(app.rglob("MylapsSDK.*")))
+            self.assertFalse((app / "tests").exists())
             for source in ("liveOperators.ts", "liveOperators.test.ts", "BOLT-OPERATORS-PROMPT.md"):
                 self.assertTrue((app / "bolt" / source).is_file())
             for migration in (repo / "supabase/migrations").glob("*.sql"):

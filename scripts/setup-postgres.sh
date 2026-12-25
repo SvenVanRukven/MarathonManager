@@ -5,6 +5,10 @@ set -euo pipefail
 die() { echo "MarathonManager: $*" >&2; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
 
+has_file_chooser() {
+    has zenity || grep -Fqs 'org.freedesktop.impl.portal.FileChooser' /usr/share/xdg-desktop-portal/portals/*.portal
+}
+
 family_for() {
     case " ${1,,} ${2,,} " in
         *" ubuntu "*|*" debian "*) echo apt ;;
@@ -55,6 +59,9 @@ install_packages() {
                 if ! has cargo; then packages+=(rustup); fi
             fi
         fi
+        # The portal service alone has no PDF save dialog. Reuse the desktop's
+        # own chooser (e.g. KDE) or request the GTK implementation as a fallback.
+        if ! has_file_chooser; then packages+=(xdg-desktop-portal-gtk); fi
     fi
 
     for pkg in "${packages[@]}"; do
