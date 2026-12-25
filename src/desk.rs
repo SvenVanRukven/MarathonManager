@@ -5,6 +5,10 @@ use chrono::{Duration, Utc};
 use uuid::Uuid;
 
 use crate::db::{Store, StoreError, SyncReport};
+use crate::deelnemers::{
+    not_ready_rows, participant_rows, stand_export, unknown_chip_rows, NotReadyRow, ParticipantRow,
+    UnknownChipRow,
+};
 use crate::engine::{EngineError, RaceEngine, RacePhase, StandRow};
 use crate::models::{
     CentralResultRow, CentralRider, EventRecord, NewEvent, NewRider, PassingInput, PassingRecord,
@@ -15,6 +19,8 @@ use crate::timing::{DecoderSource, IncomingPassing, PassingSourceKind, TimingSta
 pub struct Desk {
     pub store: Store,
     loaded: Option<LoadedDesk>,
+    active: bool,
+    delay_secs: i32,
 }
 
 struct LoadedDesk {
@@ -37,6 +43,12 @@ pub struct DeskView {
     pub stand: Vec<StandRow>,
     pub passings: Vec<PassingView>,
     pub unknown_transponders: Vec<PassingRecord>,
+    pub races: Vec<RaceRecord>,
+    pub not_ready: Vec<NotReadyRow>,
+    pub unknown_chips: Vec<UnknownChipRow>,
+    pub participants: Vec<ParticipantRow>,
+    pub active: bool,
+    pub delay_secs: i32,
     pub race_events: Vec<RaceEventRecord>,
     pub results: Vec<ResultRecord>,
     pub timing: TimingStatus,
@@ -82,6 +94,8 @@ impl Desk {
         Self {
             store,
             loaded: None,
+            active: false,
+            delay_secs: 14,
         }
     }
 
@@ -104,6 +118,12 @@ impl Desk {
                 stand: Vec::new(),
                 passings: Vec::new(),
                 unknown_transponders: Vec::new(),
+                races: Vec::new(),
+                not_ready: Vec::new(),
+                unknown_chips: Vec::new(),
+                participants: Vec::new(),
+                active: self.active,
+                delay_secs: self.delay_secs,
                 race_events: Vec::new(),
                 results: Vec::new(),
                 timing: TimingStatus::version1(),
@@ -115,6 +135,13 @@ impl Desk {
         let event = self.store.get_event(loaded.event_id).await?;
         let race = self.store.get_race(loaded.race_id).await?;
         let riders = self.store.list_riders(loaded.event_id).await?;
+        let races = self.store.races_for_event(loaded.event_id).await?;
+        let other_chips: std::collections::HashSet<String> = self
+            .store
+            .transponders_outside_event(loaded.event_id)
+            .await?
+            .into_iter()
+            .collect();
         let passings = self.store.list_passings(loaded.race_id).await?;
         let race_events = self.store.list_race_events(loaded.race_id).await?;
         let results = self.store.list_results(loaded.race_id).await?;
@@ -147,11 +174,17 @@ impl Desk {
             })
             .collect();
 
+        let stand = loaded.engine.stand();
+        let not_ready = not_ready_rows(&riders, &loaded.engine.riders);
+        let unknown_chips = unknown_chip_rows(&passings, &other_chips);
+        let participants = participant_rows(&riders, &loaded.engine.riders, &stand);
+
         Ok(DeskView {
             loaded: true,
             events,
             event: Some(event),
             race: Some(race),
+            races,
             phase: loaded.engine.phase.as_str().to_string(),
             counters: CountersView {
                 kop: counters.kop,
@@ -162,12 +195,18 @@ impl Desk {
             clock: clock_label(&loaded.engine),
             riders,
             race_riders: loaded.engine.riders.clone(),
-            stand: loaded.engine.stand(),
+            stand,
             passings: passing_views,
             unknown_transponders: passings
-                .into_iter()
+                .iter()
                 .filter(|passing| passing.rider_id.is_none())
+                .cloned()
                 .collect(),
+            not_ready,
+            unknown_chips,
+            participants,
+            active: self.active,
+            delay_secs: self.delay_secs,
             race_events,
             results,
             timing: TimingStatus::version1(),
@@ -187,6 +226,46 @@ impl Desk {
             .first()
             .ok_or_else(|| DeskError::Message("Dit evenement heeft geen wedstrijd".into()))?;
         self.load_into_desk(event_id, race.id).await
+    }
+
+    pub async fn load_race(&mut self, event_id: Uuid, race_id: Uuid) -> Result<(), DeskError> {
+        let race = self.store.get_race(race_id).await?;
+        if race.event_id != event_id {
+            return Err(DeskError::Message(
+                "Deze wedstrijd hoort niet bij het gekozen evenement".into(),
+            ));
+        }
+        self.load_into_desk(event_id, race_id).await
+    }
+
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
+    pub fn set_delay_secs(&mut self, delay_secs: i32) -> Result<(), DeskError> {
+        if !(0..=120).contains(&delay_secs) {
+            return Err(DeskError::Message(
+                "Vertraging moet tussen 0 en 120 seconden liggen".into(),
+            ));
+        }
+        self.delay_secs = delay_secs;
+        Ok(())
+    }
+
+    pub async fn process_race(&mut self) -> Result<(), DeskError> {
+        if !self.active {
+            return Err(DeskError::Message(
+                "Zet de desk eerst op Actief".into(),
+            ));
+        }
+        self.begin().await
+    }
+
+    pub fn export_participants(&self, rows: &[ParticipantRow]) -> Result<String, DeskError> {
+        if self.loaded.is_none() {
+            return Err(DeskError::Message("Laad eerst een evenement".into()));
+        }
+        Ok(stand_export(rows))
     }
 
     pub async fn add_rider(&mut self, input: NewRider) -> Result<(), DeskError> {
@@ -421,6 +500,11 @@ impl Desk {
     ) -> Result<(), DeskError> {
         if input.transponder.trim().is_empty() {
             return Err(DeskError::Message("Transponder is verplicht".into()));
+        }
+        if !self.active {
+            return Err(DeskError::Message(
+                "Doorkomsten worden pas verwerkt als de desk Actief is".into(),
+            ));
         }
         let race_id = self.loaded_race()?;
         let time = if let Some(time) = input.time {

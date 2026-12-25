@@ -19,8 +19,8 @@ fn main() -> anyhow::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1440.0, 920.0])
-            .with_min_inner_size([1100.0, 720.0])
+            .with_inner_size([1680.0, 960.0])
+            .with_min_inner_size([1280.0, 760.0])
             .with_title("MarathonManager"),
         ..Default::default()
     };

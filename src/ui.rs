@@ -26,7 +26,10 @@ pub struct DeskApp {
     message: String,
     message_error: bool,
     selected_event: Option<Uuid>,
+    selected_race: Option<Uuid>,
     selected_rider: Option<Uuid>,
+    show_names: bool,
+    delay_edit: String,
     event_name: String,
     event_venue: String,
     event_date: String,
@@ -62,7 +65,10 @@ impl DeskApp {
             message: String::new(),
             message_error: false,
             selected_event: None,
+            selected_race: None,
             selected_rider: None,
+            show_names: true,
+            delay_edit: "14".into(),
             event_name: String::new(),
             event_venue: String::new(),
             event_date: String::new(),
@@ -104,6 +110,9 @@ impl DeskApp {
                 }
                 if self.selected_event.is_none() {
                     self.selected_event = view.event.as_ref().map(|event| event.id);
+                }
+                if let Some(race) = &view.race {
+                    self.selected_race = Some(race.id);
                 }
                 if self.selected_rider.is_none() {
                     self.selected_rider = view.riders.first().map(|rider| rider.id);
@@ -150,24 +159,7 @@ impl eframe::App for DeskApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::Panel::top("header").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("MarathonManager");
-                ui.label("wedstrijdtafel");
-                ui.separator();
-                let events = self.view.events.clone();
-                let selected_label = events
-                    .iter()
-                    .find(|event| Some(event.id) == self.selected_event)
-                    .map(|event| event.name.clone())
-                    .unwrap_or_else(|| "Evenement".into());
-                egui::ComboBox::from_id_salt("event")
-                    .width(220.0)
-                    .selected_text(selected_label)
-                    .show_ui(ui, |ui| {
-                        for event in &events {
-                            ui.selectable_value(&mut self.selected_event, Some(event.id), &event.name);
-                        }
-                    });
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Inlezen").clicked() {
                     if let Some(event_id) = self.selected_event {
                         self.run_desk(|desk| Box::pin(desk.load_event(event_id)));
@@ -175,21 +167,95 @@ impl eframe::App for DeskApp {
                         self.fail("Kies een evenement".into());
                     }
                 }
-                ui.separator();
-                let title = match (&self.view.event, &self.view.race) {
-                    (Some(event), Some(race)) => {
-                        format!("{} — {} ({})", event.name, race.name, self.view.phase)
+                let events = self.view.events.clone();
+                let selected_label = events
+                    .iter()
+                    .find(|event| Some(event.id) == self.selected_event)
+                    .map(|event| event.name.clone())
+                    .unwrap_or_else(|| "Evenement".into());
+                egui::ComboBox::from_id_salt("event")
+                    .width(200.0)
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
+                        for event in &events {
+                            ui.selectable_value(&mut self.selected_event, Some(event.id), &event.name);
+                        }
+                    });
+                let races = self.view.races.clone();
+                let race_label = races
+                    .iter()
+                    .find(|race| Some(race.id) == self.selected_race)
+                    .map(|race| race.name.clone())
+                    .unwrap_or_else(|| "Wedstrijd".into());
+                ui.add_enabled_ui(self.view.loaded, |ui| {
+                    let previous = self.selected_race;
+                    egui::ComboBox::from_id_salt("race")
+                        .width(160.0)
+                        .selected_text(race_label)
+                        .show_ui(ui, |ui| {
+                            for race in &races {
+                                ui.selectable_value(&mut self.selected_race, Some(race.id), &race.name);
+                            }
+                        });
+                    if self.selected_race != previous {
+                        if let (Some(event_id), Some(race_id)) =
+                            (self.selected_event, self.selected_race)
+                        {
+                            self.run_desk(move |desk| Box::pin(desk.load_race(event_id, race_id)));
+                        }
                     }
-                    _ => "Geen wedstrijd geladen".into(),
-                };
-                ui.label(title);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.monospace(RichText::new(&self.view.clock).size(20.0));
-                    ui.label(format!("Ronden te gaan {}", self.view.counters.ronden_te_gaan));
-                    ui.label(format!("Totaal {}", self.view.counters.totaal));
-                    ui.label(format!("Peloton {}", self.view.counters.peloton));
-                    ui.label(format!("Kop {}", self.view.counters.kop));
                 });
+                ui.checkbox(&mut self.show_names, "Namen");
+                let active_label = if self.view.active { "Actief" } else { "Actief" };
+                if ui
+                    .selectable_label(self.view.active, active_label)
+                    .clicked()
+                {
+                    let next = !self.view.active;
+                    self.desk.set_active(next);
+                    self.refresh();
+                }
+                ui.add_enabled_ui(self.view.loaded, |ui| {
+                    if ui.button("Uitvoer").clicked() {
+                        self.write_output();
+                    }
+                });
+                if ui.button("Verwerken").clicked() {
+                    self.run_desk(|desk| Box::pin(desk.process_race()));
+                }
+                ui.separator();
+                ui.label(format!("Kop {}", self.view.counters.kop));
+                ui.label(format!("Peloton {}", self.view.counters.peloton));
+                ui.label("Totaal");
+                let mut totaal = self.view.counters.totaal;
+                ui.add(egui::DragValue::new(&mut totaal).range(0..=9999));
+                ui.label("Ronden te gaan");
+                egui::Frame::new()
+                    .fill(Color32::BLACK)
+                    .inner_margin(egui::Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(self.view.counters.ronden_te_gaan.to_string())
+                                .color(Color32::RED)
+                                .monospace()
+                                .size(18.0),
+                        );
+                    });
+                ui.label("Vertraging");
+                ui.add(egui::TextEdit::singleline(&mut self.delay_edit).desired_width(36.0));
+                if ui.button("ok").clicked() {
+                    match self.delay_edit.trim().parse::<i32>() {
+                        Ok(value) => match self.desk.set_delay_secs(value) {
+                            Ok(()) => {
+                                self.ok(format!("Vertraging {value} s"));
+                                self.refresh();
+                            }
+                            Err(err) => self.fail(err.to_string()),
+                        },
+                        Err(_) => self.fail("Vertraging moet een getal zijn".into()),
+                    }
+                }
+                ui.monospace(RichText::new(&self.view.clock).size(18.0));
             });
         });
 
@@ -211,22 +277,16 @@ impl eframe::App for DeskApp {
 
         egui::Panel::bottom("footer").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(format!("Fase: {}", self.view.phase));
+                status_dot(ui, "Niet verbonden");
                 ui.separator();
-                let sync = self
-                    .view
-                    .event
-                    .as_ref()
-                    .and_then(|event| event.synced_at)
-                    .map(|at| format!("Gesynchroniseerd {at}"))
-                    .unwrap_or_else(|| {
-                        if self.view.loaded {
-                            "Nog niet gesynchroniseerd".into()
-                        } else {
-                            String::new()
-                        }
-                    });
-                ui.label(sync);
+                ui.label(format!("Fase: {}", self.view.phase));
+                if self.view.active {
+                    ui.label("Actief");
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label("Connections: 0");
+                    status_dot(ui, "Niet verbonden");
+                });
             });
         });
 
@@ -434,60 +494,121 @@ impl DeskApp {
         });
 
         ui.add_space(8.0);
-        ui.columns(2, |columns| {
-            columns[0].label(RichText::new("Onbekende transponders").strong());
-            egui::Grid::new("unknown").striped(true).show(&mut columns[0], |ui| {
-                for header in ["Transponder", "Time", "Hits", "Strength"] {
-                    ui.strong(header);
-                }
-                ui.end_row();
-                for passing in &self.view.unknown_transponders {
-                    ui.label(&passing.transponder);
-                    ui.label(passing.passed_at.format("%H:%M:%S").to_string());
-                    ui.label(passing.hits.to_string());
-                    ui.label(passing.strength.to_string());
-                    ui.end_row();
-                }
+        let show_names = self.show_names;
+        let not_ready = self.view.not_ready.clone();
+        let unknown_chips = self.view.unknown_chips.clone();
+        let participants = self.view.participants.clone();
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(470.0);
+                ui.group(|ui| {
+                    ui.vertical(|ui| {
+                    ui.label(RichText::new("Niet getekend / Niet gedetecteerd").strong());
+                    egui::ScrollArea::vertical()
+                        .id_salt("not-ready")
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new("not-ready-grid").striped(true).show(ui, |ui| {
+                                for header in ["Relnr.", "Beennr.", "Naam", "Getekend", "Laatst"] {
+                                    ui.strong(header);
+                                }
+                                ui.end_row();
+                                for row in &not_ready {
+                                    ui.label(&row.relnr);
+                                    ui.label(&row.bib);
+                                    ui.label(if show_names { row.name.as_str() } else { "" });
+                                    ui.label(crate::deelnemers::ja_nee(row.signed_on));
+                                    ui.label(&row.last_seen);
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    });
+                });
+                ui.add_space(8.0);
+                ui.group(|ui| {
+                    ui.vertical(|ui| {
+                    ui.label(RichText::new("Onbekende transponders").strong());
+                    egui::ScrollArea::both()
+                        .id_salt("unknown")
+                        .max_height(180.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            egui::Grid::new("unknown-grid").striped(true).show(ui, |ui| {
+                                for header in [
+                                    "Transponder",
+                                    "Time",
+                                    "Hits",
+                                    "Strength",
+                                    "In andere wedstrijd",
+                                ] {
+                                    ui.strong(header);
+                                }
+                                ui.end_row();
+                                for row in &unknown_chips {
+                                    ui.label(&row.transponder);
+                                    ui.label(&row.time);
+                                    ui.label(row.hits.to_string());
+                                    ui.label(row.strength.to_string());
+                                    ui.label(crate::deelnemers::ja_nee(row.in_other_race));
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    });
+                });
             });
-
-            columns[1].label(RichText::new("Deelnemers aan de wedstrijd").strong());
-            let riders = self.view.riders.clone();
-            let race_riders = self.view.race_riders.clone();
-            let mut delete_id = None;
-            egui::Grid::new("riders").striped(true).show(&mut columns[1], |ui| {
-                for header in [
-                    "Relnr.",
-                    "Beennr.",
-                    "Naam",
-                    "Ronde",
-                    "Transponder",
-                    "Getekend",
-                    "Comp.",
-                    "Status",
-                    "",
-                ] {
-                    ui.strong(header);
-                }
-                ui.end_row();
-                for rider in &riders {
-                    let live = race_riders.iter().find(|row| row.id == rider.id);
-                    ui.label(&rider.relnr);
-                    ui.label(&rider.bib);
-                    ui.label(&rider.name);
-                    ui.label(live.map(|row| row.laps).unwrap_or(0).to_string());
-                    ui.label(rider.transponder.clone().unwrap_or_default());
-                    ui.label(if rider.signed_on { "ja" } else { "nee" });
-                    ui.label(if rider.competition { "ja" } else { "nee" });
-                    ui.label(live.map(|row| row.status.as_str()).unwrap_or(""));
-                    if ui.button("Verwijder").clicked() {
-                        delete_id = Some(rider.id);
-                    }
-                    ui.end_row();
-                }
+            ui.separator();
+            ui.group(|ui| {
+                ui.vertical(|ui| {
+                ui.label(RichText::new("Deelnemers aan de wedstrijd").strong());
+                egui::ScrollArea::both()
+                    .id_salt("participants")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Grid::new("participants-grid").striped(true).show(ui, |ui| {
+                            for header in [
+                                "Relnr.",
+                                "Beennr.",
+                                "Naam",
+                                "Ronde",
+                                "Tijd",
+                                "Groep",
+                                "Status",
+                                "Getekend",
+                                "Comp.",
+                                "Laatst gezien",
+                                "Rnd",
+                                "Kop",
+                                "Int",
+                                "Laatste",
+                                "Snelste",
+                            ] {
+                                ui.strong(header);
+                            }
+                            ui.end_row();
+                            for row in &participants {
+                                ui.label(&row.relnr);
+                                ui.label(&row.bib);
+                                ui.label(if show_names { row.name.as_str() } else { "" });
+                                ui.label(row.laps.to_string());
+                                ui.label(&row.time);
+                                ui.label(&row.group);
+                                ui.label(&row.status);
+                                ui.label(crate::deelnemers::ja_nee(row.signed_on));
+                                ui.label(crate::deelnemers::ja_nee(row.competition));
+                                ui.label(&row.last_seen);
+                                ui.label(row.laps.to_string());
+                                ui.label(&row.kop);
+                                ui.label(&row.interval);
+                                ui.label(&row.last_lap);
+                                ui.label(&row.fastest_lap);
+                                ui.end_row();
+                            }
+                        });
+                    });
+                });
             });
-            if let Some(rider_id) = delete_id {
-                self.run_desk(move |desk| Box::pin(desk.delete_rider(rider_id)));
-            }
         });
     }
 
@@ -720,6 +841,25 @@ impl DeskApp {
         });
     }
 
+    fn write_output(&mut self) {
+        let rows = self.view.participants.clone();
+        match self.desk.export_participants(&rows) {
+            Ok(text) => {
+                let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("deelnemers.txt")
+                    .save_file()
+                else {
+                    return;
+                };
+                match std::fs::write(&path, text) {
+                    Ok(()) => self.ok(format!("Uitvoer geschreven naar {}", path.display())),
+                    Err(err) => self.fail(err.to_string()),
+                }
+            }
+            Err(err) => self.fail(err.to_string()),
+        }
+    }
+
     fn read_logfile(&mut self) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("JSON", &["json"])
@@ -736,6 +876,11 @@ impl DeskApp {
             Err(err) => self.fail(err),
         }
     }
+}
+
+fn status_dot(ui: &mut egui::Ui, label: &str) {
+    ui.colored_label(Color32::from_rgb(180, 30, 30), "●");
+    ui.colored_label(Color32::from_rgb(180, 30, 30), label);
 }
 
 fn tab_button(ui: &mut egui::Ui, current: &mut Tab, tab: Tab, label: &str) {
@@ -765,6 +910,12 @@ fn empty_view() -> DeskView {
         stand: Vec::new(),
         passings: Vec::new(),
         unknown_transponders: Vec::new(),
+        races: Vec::new(),
+        not_ready: Vec::new(),
+        unknown_chips: Vec::new(),
+        participants: Vec::new(),
+        active: false,
+        delay_secs: 14,
         race_events: Vec::new(),
         results: Vec::new(),
         timing: crate::timing::TimingStatus::version1(),
