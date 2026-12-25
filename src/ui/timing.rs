@@ -1,8 +1,17 @@
 use super::*;
 use crate::models::RecordedLog;
 use crate::simulator::{self, DecoderClient, DecoderConfig, Scenario, SimDecoder};
-use crate::timing::{DecoderEvent, DecoderFeed, DecoderSource};
+use crate::timing::{DecoderEvent, DecoderFeed, DecoderSource, X2Source};
+use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Simulator,
+    JsonLines,
+    Ammc,
+    X2,
+}
 
 enum Feed {
     Bridge(DecoderFeed),
@@ -14,9 +23,11 @@ enum Feed {
 }
 
 pub(super) struct Timing {
-    simulator: bool,
+    mode: Mode,
     host: String,
     port: String,
+    ammc_loop: String,
+    x2: X2Settings,
     chip: String,
     feed: Option<Feed>,
     connected: bool,
@@ -26,12 +37,77 @@ pub(super) struct Timing {
     last_read: Option<Instant>,
 }
 
+#[derive(Default)]
+struct X2Settings {
+    host: String,
+    finish_loop: String,
+    user: String,
+    password: String,
+    reader: Option<PathBuf>,
+}
+
+impl X2Settings {
+    fn fields(&mut self, ui: &mut Ui) {
+        ui.label(hint("Gebruik de vertrouwde marathon-x2-lezer die met jouw MYLAPS SDK is gebouwd. Zie docs/apparatuur.md."));
+        if ui.add(secondary("SDK-lezer kiezen…")).clicked() {
+            if let Some(reader) = rfd::FileDialog::new()
+                .set_title("Kies marathon-x2")
+                .pick_file()
+            {
+                self.reader = Some(reader);
+                self.password.clear();
+            }
+        }
+        if let Some(path) = &self.reader {
+            ui.label(hint(path.display().to_string()));
+        }
+        ui.columns(2, |c| {
+            field(&mut c[0], "X2-server", &mut self.host, "Host of IP");
+            field(&mut c[1], "Finishlus-ID", &mut self.finish_loop, "Bijv. 7");
+        });
+        ui.add_enabled_ui(self.reader.is_some(), |ui| {
+            ui.columns(2, |c| {
+                field(&mut c[0], "X2-gebruiker", &mut self.user, "Gebruikersnaam");
+                c[1].label(bold("X2-wachtwoord", 13.).color(LABEL));
+                c[1].add(
+                    egui::TextEdit::singleline(&mut self.password)
+                        .password(true)
+                        .margin(Margin::symmetric(10, 9))
+                        .desired_width(f32::INFINITY),
+                );
+            });
+        });
+    }
+
+    fn connect(&mut self, runtime: &Runtime) -> Result<DecoderFeed, String> {
+        let password = std::mem::take(&mut self.password);
+        let source = X2Source {
+            reader: self
+                .reader
+                .clone()
+                .ok_or("Kies eerst de vertrouwde SDK-lezer.")?,
+            host: self.host.trim().to_owned(),
+            user: self.user.trim().to_owned(),
+            finish_loop: self
+                .finish_loop
+                .trim()
+                .parse()
+                .map_err(|_| "Vul het nummer van de finishlus in.")?,
+        };
+        source
+            .connect(runtime.handle(), password)
+            .map_err(str::to_owned)
+    }
+}
+
 impl Default for Timing {
     fn default() -> Self {
         Self {
-            simulator: true,
+            mode: Mode::Simulator,
             host: "127.0.0.1".into(),
             port: DecoderConfig::default().port.to_string(),
+            ammc_loop: String::new(),
+            x2: X2Settings::default(),
             chip: String::new(),
             feed: None,
             connected: false,
@@ -73,6 +149,7 @@ impl Timing {
     }
     pub fn disconnect(&mut self) {
         self.feed = None;
+        self.x2.password.clear();
         self.connected = false;
         self.last_read = None;
         self.detail.clear();
@@ -84,54 +161,67 @@ impl Timing {
     }
 
     fn connect(&mut self, runtime: &Runtime, demo: bool) -> Result<(), String> {
-        let source = if demo {
-            self.simulator = true;
-            DecoderSource::default()
-        } else {
-            self.endpoint().ok_or("Vul een host en geldige poort in.")?
-        };
-        if source.port == 5403 && !demo {
-            return Err(
-                "Poort 5403 is alleen voor de bereikbaarheidstest. Gebruik een compatibele bridge."
-                    .into(),
-            );
+        if demo {
+            self.mode = Mode::Simulator;
+            self.port = DecoderConfig::default().port.to_string();
+            self.x2.password.clear();
         }
-        let feed = if self.simulator || demo {
-            let server = if demo {
-                let sim = SimDecoder {
-                    speed: 10.,
-                    scenario: Some(Scenario::demo()),
-                    ..Default::default()
+        let endpoint = || self.endpoint().ok_or("Vul een host en geldige poort in.");
+        let feed = match self.mode {
+            Mode::X2 => Feed::Bridge(self.x2.connect(runtime)?),
+            Mode::Simulator => {
+                let source = if demo {
+                    DecoderSource::default()
+                } else {
+                    endpoint()?
                 };
-                Some(runtime.block_on(sim.start()).map_err(|e| e.to_string())?)
-            } else {
-                None
-            };
-            let config = DecoderConfig {
-                host: server
-                    .as_ref()
-                    .map_or(source.host, |s| s.addr.ip().to_string()),
-                port: server.as_ref().map_or(source.port, |s| s.addr.port()),
-                fetch_all_on_connect: true,
-                ..Default::default()
-            };
-            let _runtime = runtime.enter();
-            let (handle, events) = DecoderClient::spawn(config);
-            Feed::Simulator {
-                handle,
-                events,
-                _server: server,
+                if source.port == 5403 {
+                    return Err(crate::timing::DecoderConnectError::ProbeOnly.to_string());
+                }
+                Self::simulator(runtime, source, demo)?
             }
-        } else {
-            Feed::Bridge(
-                source
+            Mode::JsonLines => Feed::Bridge(
+                endpoint()?
                     .connect(runtime.handle())
                     .map_err(|e| e.to_string())?,
-            )
+            ),
+            Mode::Ammc => Feed::Bridge(
+                endpoint()?
+                    .connect_ammc(runtime.handle(), &self.ammc_loop)
+                    .map_err(|e| e.to_string())?,
+            ),
         };
         self.feed = Some(feed);
         self.detail = "Verbinding opzetten…".into();
         Ok(())
+    }
+
+    fn simulator(runtime: &Runtime, source: DecoderSource, demo: bool) -> Result<Feed, String> {
+        let server = if demo {
+            let sim = SimDecoder {
+                speed: 10.,
+                scenario: Some(Scenario::demo()),
+                ..Default::default()
+            };
+            Some(runtime.block_on(sim.start()).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let config = DecoderConfig {
+            host: server
+                .as_ref()
+                .map_or(source.host, |s| s.addr.ip().to_string()),
+            port: server.as_ref().map_or(source.port, |s| s.addr.port()),
+            fetch_all_on_connect: true,
+            ..Default::default()
+        };
+        let _runtime = runtime.enter();
+        let (handle, events) = DecoderClient::spawn(config);
+        Ok(Feed::Simulator {
+            handle,
+            events,
+            _server: server,
+        })
     }
 }
 
@@ -157,7 +247,13 @@ impl DeskApp {
                 Feed::Bridge(rx) => match rx.try_recv() {
                     Ok(DecoderEvent::Connected) => {
                         self.timing.connected = true;
-                        self.timing.detail = "TCP verbonden · wacht op JSONL-doorkomsten".into();
+                        self.timing.detail = match self.timing.mode {
+                            Mode::Ammc => "AMMC-WebSocket verbonden · wacht op doorkomsten",
+                            Mode::X2 => "X2 aangemeld · abonnement op doorkomsten actief",
+                            _ => "TCP verbonden · wacht op JSONL-doorkomsten",
+                        }
+                        .into();
+                        self.timing.last_read = Some(Instant::now());
                         continue;
                     }
                     Ok(DecoderEvent::Passing(p)) => {
@@ -268,7 +364,7 @@ impl DeskApp {
             },
         );
         if !ready && self.view.phase != "finished" {
-            ui.label(hint("Voor live metingen: laad een evenement, zet de desk op Actief en kies Begin en Start bij Wedstrijd."));
+            ui.label(hint("Zet de desk op Actief en kies Begin bij Wedstrijd. Je kunt de decoder dan al verbinden. Ronden tellen pas na Start."));
         }
         split(ui, ui.available_width() * 0.52, |left, right| {
             card(left, |ui| {
@@ -285,33 +381,57 @@ impl DeskApp {
                     },
                 );
                 ui.add_enabled_ui(free && self.timing.probe.is_none(), |ui| {
-                    ui.horizontal(|ui| {
-                        for (mode, title, port) in
-                            [(true, "Simulator", 5601), (false, "JSONL-bridge", 5600)]
-                        {
-                            if tab(ui, title, self.timing.simulator == mode)
-                                && self.timing.simulator != mode
+                    ui.horizontal_wrapped(|ui| {
+                        for (mode, title, port) in [
+                            (Mode::Simulator, "Simulator", 5601),
+                            (Mode::JsonLines, "JSONL-bridge", 5600),
+                            (Mode::Ammc, "AMB · AMMC", 9000),
+                            (Mode::X2, "X2 SDK", 0),
+                        ] {
+                            if tab(ui, title, self.timing.mode == mode) && self.timing.mode != mode
                             {
-                                self.timing.simulator = mode;
+                                self.timing.mode = mode;
+                                self.timing.x2.password.clear();
                                 self.timing.port = port.to_string();
                                 self.timing.detail.clear();
                             }
                         }
                     });
+                    if self.timing.mode == Mode::X2 {
+                        self.timing.x2.fields(ui);
+                        return;
+                    }
                     ui.columns(2, |c| {
                         field(&mut c[0], "Host of IP", &mut self.timing.host, "127.0.0.1");
-                        field(&mut c[1], "Poort", &mut self.timing.port, "5601");
+                        field(&mut c[1], "Poort", &mut self.timing.port, "Poort");
                     });
+                    if self.timing.mode == Mode::Ammc {
+                        field(
+                            ui,
+                            "Finishlus-ID",
+                            &mut self.timing.ammc_loop,
+                            "Leeg bij één finishlus zonder loop_id",
+                        );
+                    }
                 });
                 ui.horizontal_wrapped(|ui| {
                     if free {
                         let idle = self.timing.probe.is_none();
-                        if ui.add_enabled(ready && idle, action("Verbinden")).clicked() {
+                        let can_connect = ready
+                            || (self.timing.mode != Mode::Simulator
+                                && self.view.active
+                                && self.view.phase == "begun");
+                        if ui
+                            .add_enabled(can_connect && idle, action("Verbinden"))
+                            .clicked()
+                        {
                             if let Err(e) = self.timing.connect(&self.runtime, false) {
                                 self.error(e);
                             }
                         }
-                        if ui.add_enabled(idle, secondary("Test poort")).clicked() {
+                        if self.timing.mode != Mode::X2
+                            && ui.add_enabled(idle, secondary("Test poort")).clicked()
+                        {
                             if let Some(source) = self.timing.endpoint() {
                                 let (tx, rx) = oneshot::channel();
                                 self.timing.probe = Some(rx);
@@ -344,10 +464,11 @@ impl DeskApp {
                 if !self.timing.detail.is_empty() {
                     ui.label(&self.timing.detail);
                 }
-                ui.label(hint(if self.timing.simulator {
-                    "Tekstprotocol met HELLO en GETALL. Tijd in milliseconden vanaf de start."
-                } else {
-                    "Gebruik een externe decoderbridge die JSON-regels met tijdzone levert. Geen rechtstreekse P3- of X2-ingang."
+                ui.label(hint(match self.timing.mode {
+                    Mode::Simulator => "Tekstprotocol met HELLO en GETALL. Tijd in milliseconden vanaf de start.",
+                    Mode::JsonLines => "Een externe decoderbridge levert JSON-regels met een absoluut tijdstip en tijdzone.",
+                    Mode::Ammc => "Verbind met de WebSocket van AMM Converter (ammc-amb -w), niet met de decoderpoort. Vul het exacte loop_id in als het wordt meegestuurd.",
+                    Mode::X2 => "Alleen nieuwe doorkomsten op de gekozen finishlus. Gebruik het numerieke transponder-ID en een gesynchroniseerde X2-server.",
                 }));
             });
             card(right, |ui| {
