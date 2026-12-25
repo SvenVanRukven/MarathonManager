@@ -509,9 +509,9 @@ impl DeskApp {
 impl eframe::App for DeskApp {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let running = self.view.phase == "started";
-        ctx.request_repaint_after(Duration::from_millis(if self.timing.running() {
+        ctx.request_repaint_after(Duration::from_millis(if running || self.timing.running() {
             40
-        } else if running || self.live.busy() {
+        } else if self.live.busy() {
             200
         } else {
             1000
