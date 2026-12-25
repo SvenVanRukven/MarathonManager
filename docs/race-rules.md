@@ -1,6 +1,6 @@
 # Race rules in version 1
 
-These are desk rules for MarathonManager 0.1. They are not official KNSB uitslag rules. RMI 1.99.7 screenshots show the labels, not filled gap values or a live finish. Where the source behaviour is unknown, this file states the simple rule the desk uses.
+These are desk rules for MarathonManager 0.4. They are not official KNSB uitslag rules. RMI 1.99.7 screenshots show the labels, not filled gap values or a live finish. Where the source behaviour is unknown, this file states the simple rule the desk uses.
 
 ## Start and laps
 
@@ -36,11 +36,12 @@ These are desk rules for MarathonManager 0.1. They are not official KNSB uitslag
 - **Actief** must be on before **Verwerken** or a passing is accepted. **Verwerken** opens the race the same way **Begin** does.
 - **Uitvoer** writes the participant table to a text file the operator chooses.
 - **Namen** shows or hides rider names.
-- **Vertraging** is stored on the desk. Version 0.3 keeps the value and does not hold passings back.
+- **Vertraging** is stored on the desk. This version keeps the value and does not hold passings back.
 - **Niet getekend / Niet gedetecteerd** lists an entered rider who is not signed on, or who is signed on and has no counted or stored passing yet. **Laatst** is the last passing time, or blank.
 - **Onbekende transponders** lists each chip that matched no rider on the loaded event. **In andere wedstrijd** is ja when that chip is stored on a rider of another local event.
 - **Deelnemers aan de wedstrijd** shows laps, race time, group, status, signed-on, competition, last seen, last lap, and fastest lap. **Rnd** repeats the lap count. **Kop** and **Int** use the gap rules above. **Groep** is `Kop`, `Peloton`, or `Veld` while the rider is racing, otherwise the status.
-- The status bar stays **Niet verbonden** with **Connections: 0**. This version does not open a decoder connection.
+- The status bar stays **Niet verbonden** with **Connections: 0**. **Verbinden** may find that the decoder port accepts TCP. The desk still does not read the MYLAPS P3 protocol, so passings do not arrive from hardware.
+- The **Live** tab shows the loaded race: clock, Kop, Peloton, Totaal, ronden te gaan, the current stand, and the latest passings. It is the desk’s own live view.
 
 ## What these rules do not decide
 

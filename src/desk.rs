@@ -254,9 +254,7 @@ impl Desk {
 
     pub async fn process_race(&mut self) -> Result<(), DeskError> {
         if !self.active {
-            return Err(DeskError::Message(
-                "Zet de desk eerst op Actief".into(),
-            ));
+            return Err(DeskError::Message("Zet de desk eerst op Actief".into()));
         }
         self.begin().await
     }
@@ -483,9 +481,14 @@ impl Desk {
             host: host.to_string(),
             port,
         };
-        decoder
-            .connect()
-            .map_err(|err| DeskError::Message(err.to_string()))
+        match decoder.probe() {
+            Ok(()) => Err(DeskError::Message(format!(
+                "{host}:{port} is bereikbaar, maar deze versie leest het decoderprotocol niet. Gebruik gesimuleerde of opgenomen doorkomsten."
+            ))),
+            Err(err) => Err(DeskError::Message(format!(
+                "{err}. Deze versie leest het decoderprotocol niet; gebruik gesimuleerde of opgenomen doorkomsten."
+            ))),
+        }
     }
 
     pub async fn sync(&mut self) -> Result<SyncReport, DeskError> {
@@ -511,9 +514,7 @@ impl Desk {
             time
         } else if let Some(offset) = input.offset_ms {
             let started = self.engine()?.started_at.ok_or_else(|| {
-                DeskError::Message(
-                    "Start de wedstrijd voordat een logfile wordt ingelezen".into(),
-                )
+                DeskError::Message("Start de wedstrijd voordat een logfile wordt ingelezen".into())
             })?;
             started + Duration::milliseconds(offset)
         } else {
@@ -644,10 +645,7 @@ impl Desk {
 
     fn ensure_riders_editable(&self) -> Result<(), DeskError> {
         if let Some(loaded) = self.loaded.as_ref() {
-            if matches!(
-                loaded.engine.phase,
-                RacePhase::Started | RacePhase::Paused
-            ) {
+            if matches!(loaded.engine.phase, RacePhase::Started | RacePhase::Paused) {
                 return Err(DeskError::Message(
                     "Deelnemers wijzigen kan niet tijdens een lopende wedstrijd".into(),
                 ));

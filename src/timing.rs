@@ -110,10 +110,22 @@ impl PassingSource for DecoderSource {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("decoder {host}:{port} is nog niet aangesloten; gebruik gesimuleerde of opgenomen doorkomsten")]
+#[error(
+    "decoder {host}:{port} is nog niet aangesloten; gebruik gesimuleerde of opgenomen doorkomsten"
+)]
 pub struct DecoderNotConnected {
     pub host: String,
     pub port: u16,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DecoderProbeError {
+    #[error("decoder {host}:{port} is niet bereikbaar: {source}")]
+    Unreachable {
+        host: String,
+        port: u16,
+        source: std::io::Error,
+    },
 }
 
 impl DecoderSource {
@@ -122,6 +134,29 @@ impl DecoderSource {
             host: self.host.clone(),
             port: self.port,
         })
+    }
+
+    /// Check whether something accepts TCP on the decoder address.
+    /// This does not read passings. The P3 protocol is not implemented.
+    pub fn probe(&self) -> Result<(), DecoderProbeError> {
+        use std::net::ToSocketAddrs;
+        let address = format!("{}:{}", self.host, self.port);
+        let socket = address
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut addrs| addrs.next())
+            .ok_or_else(|| DecoderProbeError::Unreachable {
+                host: self.host.clone(),
+                port: self.port,
+                source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "ongeldig adres"),
+            })?;
+        std::net::TcpStream::connect_timeout(&socket, std::time::Duration::from_millis(800))
+            .map(|_| ())
+            .map_err(|source| DecoderProbeError::Unreachable {
+                host: self.host.clone(),
+                port: self.port,
+                source,
+            })
     }
 }
 
@@ -148,5 +183,30 @@ impl TimingStatus {
                 decoder.describe(),
             ],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decoder_connect_stays_refused() {
+        let decoder = DecoderSource::default();
+        let err = decoder
+            .connect()
+            .expect_err("decoder protocol is not implemented");
+        assert!(err.to_string().contains("nog niet aangesloten"));
+        assert!(!TimingStatus::version1().decoder_connected);
+    }
+
+    #[test]
+    fn decoder_probe_reports_a_closed_port() {
+        let decoder = DecoderSource {
+            host: "127.0.0.1".into(),
+            port: 1,
+        };
+        let err = decoder.probe().expect_err("port 1 should be closed");
+        assert!(err.to_string().contains("niet bereikbaar"));
     }
 }

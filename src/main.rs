@@ -29,30 +29,7 @@ fn main() -> anyhow::Result<()> {
         "MarathonManager",
         options,
         Box::new(move |cc| {
-            let mut visuals = egui::Visuals::light();
-            let field_stroke = egui::Stroke::new(1.0, egui::Color32::from_gray(90));
-            visuals.extreme_bg_color = egui::Color32::WHITE;
-            visuals.widgets.inactive.bg_fill = egui::Color32::WHITE;
-            visuals.widgets.inactive.weak_bg_fill = egui::Color32::WHITE;
-            visuals.widgets.inactive.bg_stroke = field_stroke;
-            visuals.widgets.hovered.bg_stroke = field_stroke;
-            visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5, egui::Color32::from_rgb(30, 80, 140));
-            cc.egui_ctx.set_visuals(visuals);
-            cc.egui_ctx.all_styles_mut(|style| {
-                style.text_styles.insert(
-                    egui::TextStyle::Body,
-                    egui::FontId::proportional(16.0),
-                );
-                style.text_styles.insert(
-                    egui::TextStyle::Button,
-                    egui::FontId::proportional(16.0),
-                );
-                style.text_styles.insert(
-                    egui::TextStyle::Heading,
-                    egui::FontId::proportional(22.0),
-                );
-                style.spacing.button_padding = egui::vec2(8.0, 4.0);
-            });
+            marathon_manager::ui::apply_theme(&cc.egui_ctx);
             Ok(Box::new(DeskApp::new(runtime, Desk::new(store))))
         }),
     )
