@@ -187,21 +187,17 @@ impl DeskApp {
     }
 
     fn can_switch(&self) -> bool {
-        // A finished race may still be publishing its final board. Switching
-        // then stops that publication and leaves the last snapshot on the site.
-        self.view.phase != "started"
-            && !self.timing.running()
-            && (self.live.publisher.is_none() || self.view.phase == "finished")
+        // Switching stops Live Marathon publication and leaves the last
+        // confirmed board on the site. A running clock still has to pause.
+        self.view.phase != "started" && !self.timing.running()
     }
 
     fn prepare_switch(&mut self) -> bool {
         if !self.can_switch() {
-            self.error("Leg de wedstrijd stil en stop de verbindingen vóór het wisselen.");
+            self.error("Leg de wedstrijd stil en stop de decoder vóór het wisselen.");
             return false;
         }
-        if self.view.phase == "finished" {
-            self.live.publisher = None;
-        }
+        self.live.publisher = None;
         true
     }
 
@@ -403,7 +399,7 @@ impl DeskApp {
                         })
                         .response
                         .on_disabled_hover_text(
-                            "Pauzeer en verbreek de verbindingen om te wisselen.",
+                            "Pauzeer de wedstrijd en stop de decoder om te wisselen.",
                         );
                         if let (Some(e), Some(r)) = (&self.view.event, &self.view.race) {
                             let event_id = e.id;

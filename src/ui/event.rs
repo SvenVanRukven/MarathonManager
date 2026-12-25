@@ -80,7 +80,7 @@ impl DeskApp {
                 self.can_switch(),
                 action(format!("{}  Nieuw evenement", icon::PLUS)),
             )
-            .on_disabled_hover_text("Pauzeer de wedstrijd en koppel de verbindingen los.")
+            .on_disabled_hover_text("Pauzeer de wedstrijd en stop de decoder.")
             .clicked()
         {
             self.event_form = Default::default();
