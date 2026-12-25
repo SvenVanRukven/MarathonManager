@@ -8,7 +8,7 @@ use eframe::egui::{FontId, Painter, Pos2, Rect, Sense};
 use std::{collections::HashMap, f32::consts::PI};
 
 const LEGEND: [(&str, Color32); 5] = [
-    ("Kop", ORANGE),
+    ("Vóór het peloton", ORANGE),
     ("Peloton", BLUE),
     ("Veld", GREEN),
     ("Geen rondetijd", MUTED),
@@ -313,12 +313,14 @@ fn legend(ui: &Ui, area: Rect, groups: &[Vec<&StandRow>; LEGEND.len()], show_nam
         if i > 0 {
             p.hline(rect.x_range(), rect.top(), Stroke::new(1., LINE));
         }
+        let hit = ui.interact(rect, ui.scope_id().with(("baan-groep", i)), Sense::hover());
         if !rows.is_empty() {
-            let hit = ui.interact(rect, ui.scope_id().with(("baan-groep", i)), Sense::hover());
             if hit.hovered() {
                 p.rect_filled(rect.shrink(1.), 7., BG);
             }
             details(hit, rows, show_names);
+        } else if i == 0 {
+            hit.on_hover_text("Geen geschatte posities vóór de pelotonronde. De leider kan zelf in het peloton rijden.");
         }
         let dot = rect.left_center() + vec2(10., -10.);
         if i < NO_TIME {

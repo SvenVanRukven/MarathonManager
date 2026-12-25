@@ -172,7 +172,7 @@ impl Board {
                 ui.colored_label(RED, message);
             }
             Status::Written { count, at } => {
-                let time = at.with_timezone(&Amsterdam).format("%H:%M:%S");
+                let time = at.with_timezone(&Amsterdam).format("%H:%M:%S %Z");
                 ui.label(hint(format!(
                     "{count} keer naar de poort geschreven · laatst om {time}"
                 )));

@@ -559,10 +559,17 @@ impl eframe::App for DeskApp {
                     .inner_margin(if ui.available_height() < 740. { 16 } else { 24 }),
             )
             .show(ui, |ui| {
+                // The race controls appear after Start. Adding a scrollbar
+                // must not move the pause/finish buttons under the pointer.
+                let inner_scroll = ui.spacing().scroll;
+                if self.page == Page::Race {
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+                }
                 egui::ScrollArea::vertical()
                     .id_salt(("page", self.page))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        ui.spacing_mut().scroll = inner_scroll;
                         ui.spacing_mut().item_spacing.y = 14.;
                         if !self.view.loaded
                             && !matches!(
