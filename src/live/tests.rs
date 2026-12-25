@@ -154,7 +154,7 @@ async fn request(
     while !lines.ends_with("\r\n\r\n") {
         assert_ne!(stream.read_line(&mut lines).await.unwrap(), 0);
     }
-    assert!(lines.starts_with(path), "{lines}");
+    assert!(lines.starts_with(path), "expected {path}");
     assert!(lines.contains("apikey: sb_publishable_test"));
     let length = lines
         .lines()
@@ -179,6 +179,186 @@ async fn request(
         .await
         .unwrap();
     (lines, data)
+}
+
+async fn operator_rpc(
+    listener: &TcpListener,
+    token: &str,
+    name: &str,
+    args: Value,
+    status: &str,
+    reply: Value,
+) {
+    let path = format!("POST /rest/v1/rpc/{name} ");
+    let (headers, body) = request(listener, &path, status, reply).await;
+    assert!(headers.contains(&format!("authorization: Bearer {token}\r\n")));
+    assert!(headers.contains("content-type: application/json"));
+    assert_eq!(body, args);
+}
+
+async fn serve_login(listener: &TcpListener, expires: u64, status: &str, role: Value) {
+    request(
+        listener,
+        "POST /auth/v1/token?grant_type=password",
+        "200 OK",
+        json!({"access_token":"session","refresh_token":"local","expires_in":expires}),
+    )
+    .await;
+    request(
+        listener,
+        "GET /rest/v1/live_operator_venues?",
+        "200 OK",
+        json!([
+            {"slug":"noord","name":"Noord","allow_names":false,"revision":6},
+            {"slug":"zuid","name":"Zuid","allow_names":true,"revision":4},
+            {"slug":"west","name":"West","allow_names":false,"revision":0},
+        ]),
+    )
+    .await;
+    operator_rpc(
+        listener,
+        "session",
+        "live_is_superadmin",
+        json!({}),
+        status,
+        role,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn only_an_explicit_superadmin_response_enables_management() {
+    for (status, role) in [
+        ("200 OK", json!(false)),
+        ("200 OK", json!({"superadmin":true})),
+        ("503 Unavailable", json!({"message":"private server text"})),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let peer = tokio::spawn(async move {
+            serve_login(&listener, 3600, status, role).await;
+            // There must be no management traffic before this venue retry.
+            request(
+                &listener,
+                "GET /rest/v1/live_operator_venues?",
+                "200 OK",
+                json!([]),
+            )
+            .await;
+        });
+        timeout(Duration::from_secs(5), async {
+            let mut operator =
+                Operator::login(&url, "sb_publishable_test", "desk@example.test", "test")
+                    .await
+                    .unwrap();
+            assert!(!operator.is_superadmin());
+            assert_eq!(operator.venues.as_ref().unwrap().len(), 3);
+            assert!(operator.list_operators().await.is_err());
+            assert!(operator
+                .assign_operator("operator@example.test", "west")
+                .await
+                .is_err());
+            assert!(operator.remove_operator(Uuid::nil(), None).await.is_err());
+            operator.reload_venues().await.unwrap();
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn superadmin_manages_assignments_with_one_renewed_session_before_publication() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let user = Uuid::new_v4();
+    let email = "operator@example.test";
+    let peer = tokio::spawn(async move {
+        serve_login(&listener, 5, "200 OK", json!(true)).await;
+        let (_, refresh) = request(
+            &listener,
+            "POST /auth/v1/token?grant_type=refresh_token",
+            "200 OK",
+            json!({"access_token":"renewed","refresh_token":"next","expires_in":3600}),
+        )
+        .await;
+        assert_eq!(refresh, json!({"refresh_token":"local"}));
+
+        let rows = json!([
+            {"user_id":user,"email":email,"venue_slug":"noord","venue_name":"Noord"},
+            {"user_id":user,"email":email,"venue_slug":"zuid","venue_name":"Zuid"},
+        ]);
+        let assign = json!({"p_email":email,"p_venue":"west"});
+        let private = json!({"message":"private server text"});
+        for (name, args, status, reply) in [
+            ("live_list_operators", json!({}), "200 OK", rows),
+            (
+                "live_assign_operator",
+                assign.clone(),
+                "400 Bad Request",
+                private.clone(),
+            ),
+            (
+                "live_assign_operator",
+                assign.clone(),
+                "200 OK",
+                json!(true),
+            ),
+            ("live_assign_operator", assign, "200 OK", json!(false)),
+            (
+                "live_remove_operator",
+                json!({"p_user":user,"p_venue":"noord"}),
+                "200 OK",
+                json!(1),
+            ),
+            (
+                "live_remove_operator",
+                json!({"p_user":user,"p_venue":null}),
+                "200 OK",
+                json!(2),
+            ),
+            ("live_list_operators", json!({}), "403 Forbidden", private),
+        ] {
+            operator_rpc(&listener, "renewed", name, args, status, reply).await;
+        }
+    });
+    timeout(Duration::from_secs(5), async {
+        let mut operator =
+            Operator::login(&url, "sb_publishable_test", "desk@example.test", "test")
+                .await
+                .unwrap();
+        assert!(operator.is_superadmin());
+        assert_eq!(operator.venues.as_ref().unwrap().len(), 3);
+        let rows = operator.list_operators().await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].user_id, user);
+        assert_eq!(rows[0].email, email);
+        assert_eq!(rows[0].venue_slug, "noord");
+        assert_eq!(rows[0].venue_name, "Noord");
+        let error = operator
+            .assign_operator(email, "west")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("bevestigd"));
+        assert!(!error.contains("private server text"));
+        assert!(operator
+            .assign_operator(&format!(" {email} "), "west")
+            .await
+            .unwrap());
+        assert!(!operator.assign_operator(email, "west").await.unwrap());
+        assert_eq!(
+            operator.remove_operator(user, Some("noord")).await.unwrap(),
+            1
+        );
+        assert_eq!(operator.remove_operator(user, None).await.unwrap(), 2);
+        let denied = operator.list_operators().await.err().unwrap().to_string();
+        assert!(denied.contains("operatorbeheer"));
+        assert!(!denied.contains("private server text"));
+        peer.await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -214,6 +394,17 @@ async fn sign_in_survives_missing_or_unassigned_venues_without_another_password_
             )
             .await;
             assert!(headers.contains("authorization: Bearer session"));
+            if status == "404 Not Found" {
+                operator_rpc(
+                    &listener,
+                    "session",
+                    "live_is_superadmin",
+                    json!({}),
+                    "404 Not Found",
+                    json!({"code":"PGRST202"}),
+                )
+                .await;
+            }
         }
     });
     timeout(Duration::from_secs(5), async {
@@ -221,6 +412,7 @@ async fn sign_in_survives_missing_or_unassigned_venues_without_another_password_
             Operator::login(&url, "sb_publishable_test", "desk@example.test", "test")
                 .await
                 .unwrap();
+        assert!(!operator.is_superadmin());
         for expected in ["HTTP 404", "HTTP 403", "HTTP 400", "Geen baan toegewezen"] {
             let message = operator.venues.as_ref().err().unwrap().to_string();
             assert!(message.contains(expected), "{message}");
@@ -278,6 +470,16 @@ async fn refresh_retry_coalescing_and_confirmed_hide() {
         )
         .await;
         assert!(headers.contains("authorization: Bearer first"));
+        // A project without the optional management migration can still publish.
+        operator_rpc(
+            &listener,
+            "first",
+            "live_is_superadmin",
+            json!({}),
+            "404 Not Found",
+            json!({"code":"PGRST202"}),
+        )
+        .await;
         let (_, refresh) = request(
             &listener,
             "POST /auth/v1/token?grant_type=refresh_token",
@@ -305,6 +507,7 @@ async fn refresh_retry_coalescing_and_confirmed_hide() {
         let operator = Operator::login(&url, "sb_publishable_test", "desk@example.test", "test")
             .await
             .unwrap();
+        assert!(!operator.is_superadmin());
         let mut feed = Publisher::start(&Handle::current(), operator, 0, true, &view).unwrap();
         feed.state
             .wait_for(|s| matches!(s, Status::Reconnecting { .. }))

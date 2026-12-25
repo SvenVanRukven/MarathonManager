@@ -1,4 +1,4 @@
-//! Opt-in, one-way publication for the race and rink confirmed by the operator.
+//! Live Marathon operator assignments and opt-in, one-way race publication.
 //! Changes are coalesced while offline. Local timing never awaits the network.
 mod api;
 mod snapshot;
@@ -12,7 +12,7 @@ use tokio::{runtime::Handle, sync::watch, task::JoinHandle, time::sleep};
 use uuid::Uuid;
 
 use crate::desk::DeskView;
-pub use api::{Error, Operator, Venue};
+pub use api::{Error, Operator, OperatorAssignment, Venue};
 pub use snapshot::{average_kmh, Snapshot};
 
 #[derive(Clone)]

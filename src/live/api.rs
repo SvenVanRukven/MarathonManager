@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::{Client, RequestBuilder, StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::Snapshot;
@@ -24,7 +24,16 @@ pub enum Error {
 enum Request {
     Auth,
     Venues,
+    Operators,
     Publish,
+}
+
+#[derive(Deserialize)]
+pub struct OperatorAssignment {
+    pub user_id: Uuid,
+    pub email: String,
+    pub venue_slug: String,
+    pub venue_name: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -52,6 +61,7 @@ pub struct Operator {
     // Authentication can succeed even before the website database is ready.
     // A failed lookup must never confer publication rights.
     pub venues: Result<Vec<Venue>, Error>,
+    superadmin: bool,
     api: Api,
     tokens: Tokens,
     renew_at: Instant,
@@ -121,6 +131,12 @@ impl Api {
                 };
                 Err(Error::VenueQuery(status.as_u16(), hint))
             }
+            _ if kind == Request::Operators => Err(Error::Stop(match status {
+                StatusCode::FORBIDDEN => "Geen toegang tot operatorbeheer. Meld je opnieuw aan.",
+                StatusCode::NOT_FOUND => "Operatorbeheer is niet beschikbaar in dit project.",
+                StatusCode::BAD_REQUEST => "Controleer de baan en het e-mailadres. Het account moet al geregistreerd en bevestigd zijn.",
+                _ => "Operatorbeheer mislukt. Vernieuw de lijst en probeer het opnieuw.",
+            })),
             StatusCode::FORBIDDEN => Err(Error::Stop("Geen publicatierechten voor deze baan.")),
             StatusCode::NOT_FOUND => Err(Error::Stop("Controleer of de functie publish_live_timing is geïnstalleerd in dit project.")),
             StatusCode::CONFLICT => Err(Error::Stop(
@@ -132,7 +148,7 @@ impl Api {
         }
     }
 
-    async fn token(&self, grant: &str, payload: serde_json::Value) -> Result<Tokens, Error> {
+    async fn token(&self, grant: &str, payload: Value) -> Result<Tokens, Error> {
         let request = self
             .client
             .post(format!("{}/auth/v1/token?grant_type={grant}", self.url))
@@ -150,9 +166,25 @@ impl Api {
             .bearer_auth(&tokens.access_token);
         let venues: Vec<Venue> = self.send(request, Request::Venues).await?;
         if venues.is_empty() {
-            return Err(Error::Stop("Geen baan toegewezen. Laat de beheerder je account aan een baan koppelen in live_private.operators."));
+            return Err(Error::Stop(
+                "Geen baan toegewezen. Vraag de beheerder je account aan een baan te koppelen.",
+            ));
         }
         Ok(venues)
+    }
+
+    async fn operator_rpc<T: DeserializeOwned>(
+        &self,
+        tokens: &Tokens,
+        name: &str,
+        payload: Value,
+    ) -> Result<T, Error> {
+        let request = self
+            .client
+            .post(format!("{}/rest/v1/rpc/{name}", self.url))
+            .bearer_auth(&tokens.access_token)
+            .json(&payload);
+        self.send(request, Request::Operators).await
     }
 }
 
@@ -174,11 +206,19 @@ impl Operator {
                 json!({ "email": email.trim(), "password": password }),
             )
             .await?;
+        let renew_at = tokens.renew_at();
         let venues = api.venues(&tokens).await;
+        // Older projects have only the publication API. This optional check
+        // must not replace either the venue list or its retryable error.
+        let superadmin = api
+            .operator_rpc(&tokens, "live_is_superadmin", json!({}))
+            .await
+            .unwrap_or(false);
         Ok(Self {
             venues,
+            superadmin,
             api,
-            renew_at: tokens.renew_at(),
+            renew_at,
             tokens,
         })
     }
@@ -201,6 +241,45 @@ impl Operator {
         self.renew_if_needed().await?;
         self.venues = self.api.venues(&self.tokens).await;
         Ok(self)
+    }
+
+    pub fn is_superadmin(&self) -> bool {
+        self.superadmin
+    }
+
+    async fn admin_rpc<T: DeserializeOwned>(
+        &mut self,
+        name: &str,
+        payload: Value,
+    ) -> Result<T, Error> {
+        // The sign-in check controls the UI; the server authorizes each RPC.
+        if !self.superadmin {
+            return Err(Error::Stop("Geen toegang tot operatorbeheer."));
+        }
+        self.renew_if_needed().await?;
+        self.api.operator_rpc(&self.tokens, name, payload).await
+    }
+
+    pub async fn list_operators(&mut self) -> Result<Vec<OperatorAssignment>, Error> {
+        self.admin_rpc("live_list_operators", json!({})).await
+    }
+
+    pub async fn assign_operator(&mut self, email: &str, venue: &str) -> Result<bool, Error> {
+        self.admin_rpc(
+            "live_assign_operator",
+            json!({ "p_email": email.trim(), "p_venue": venue }),
+        )
+        .await
+    }
+
+    /// `None` sends an explicit JSON null to revoke all the user's venue
+    /// assignments. Neither scope deletes the account.
+    pub async fn remove_operator(&mut self, user: Uuid, venue: Option<&str>) -> Result<u64, Error> {
+        self.admin_rpc(
+            "live_remove_operator",
+            json!({ "p_user": user, "p_venue": venue }),
+        )
+        .await
     }
 
     pub(super) async fn write(
