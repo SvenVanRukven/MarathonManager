@@ -1,0 +1,36 @@
+"""Launcher regression test. Run with python3 tests/test_linux_package.py."""
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux distribution")
+class LinuxPackage(unittest.TestCase):
+    def test_unzipped_launcher_uses_bundled_binary_without_cargo(self):
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(prefix="desk release ") as directory:
+            root = Path(directory)
+            binary = root / "desk"
+            binary.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\n')
+            notices = root / "licenses"
+            notices.mkdir()
+            (notices / "notice").write_text("Test notice")
+            package = root / "desk.zip"
+            subprocess.run([sys.executable, repo / "scripts/package-linux.py", binary, notices, package], check=True)
+            subprocess.run(["unzip", "-q", package], cwd=root, check=True)
+            app = root / "marathon-manager"
+            self.assertFalse((app / "Cargo.toml").exists())
+            self.assertFalse((app / ".env").exists())
+            result = subprocess.check_output(
+                [app / "scripts/run.sh", "two words"], cwd=root,
+                env={"PATH": os.defpath}, text=True,
+            )
+            self.assertEqual(result.splitlines(), [str(app), "two words"])
+
+
+if __name__ == "__main__":
+    unittest.main()

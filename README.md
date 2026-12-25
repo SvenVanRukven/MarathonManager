@@ -39,13 +39,23 @@ Copy-Item .env.example .env
 
 Use strong passwords. Set `LOCAL_DATABASE_URL` and `CENTRAL_DATABASE_URL` in `.env` in the working directory to match your installation. Percent-encode special characters in URL credentials. Existing environment variables take precedence. Never commit `.env`.
 
-For a prebuilt copy, start `marathon-manager.exe` on Windows or `./marathon-manager` on Linux from that folder. To build and run from source:
+**Linux download:** extract the full ZIP, then open a terminal in the `marathon-manager` folder containing `README.md` and the executable. No Rust or Cargo installation is required.
+
+```bash
+./scripts/run.sh
+```
+
+If you have the earlier ZIP without the launcher, run `./marathon-manager` directly. If extraction removed executable permissions, use `chmod +x ./marathon-manager` first.
+
+**Windows download:** run `marathon-manager.exe` from the extracted folder.
+
+**Source checkout:** run `./scripts/run.sh` from the repository root on Linux, or use Cargo directly:
 
 ```bash
 cargo run --locked --release --bin marathon-manager
 ```
 
-Or run `./scripts/run.sh` on Linux. The app applies `migrations/local.sql` on startup, adding the new fields and chip index to existing desk records. Back up event databases before upgrading. The central database is only contacted and migrated on an explicit archive operation. A missing internet connection or unavailable archive does not prevent local timing.
+The app applies `migrations/local.sql` on startup, adding the new fields and chip index to existing desk records. Back up event databases before upgrading. The central database is only contacted and migrated on an explicit archive operation. A missing internet connection or unavailable archive does not prevent local timing.
 
 ## Operator path
 
