@@ -16,6 +16,15 @@ pub enum Error {
     Stop(&'static str),
     #[error("Supabase tijdelijk onbereikbaar")]
     Retry,
+    #[error("Baanlijst niet beschikbaar (HTTP {0}). {1}")]
+    VenueQuery(u16, &'static str),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Request {
+    Auth,
+    Venues,
+    Publish,
 }
 
 #[derive(Clone, Deserialize)]
@@ -40,7 +49,9 @@ struct Tokens {
 }
 
 pub struct Operator {
-    pub venues: Vec<Venue>,
+    // Authentication can succeed even before the website database is ready.
+    // A failed lookup must never confer publication rights.
+    pub venues: Result<Vec<Venue>, Error>,
     api: Api,
     tokens: Tokens,
     renew_at: Instant,
@@ -80,7 +91,11 @@ impl Api {
         })
     }
 
-    async fn send<T: DeserializeOwned>(&self, req: RequestBuilder, auth: bool) -> Result<T, Error> {
+    async fn send<T: DeserializeOwned>(
+        &self,
+        req: RequestBuilder,
+        kind: Request,
+    ) -> Result<T, Error> {
         let response = req
             .header("apikey", &self.key)
             .send()
@@ -94,9 +109,20 @@ impl Api {
             }),
             StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT => Err(Error::Retry),
             s if s.is_server_error() => Err(Error::Retry),
-            _ if auth => Err(Error::Stop("Aanmelden mislukt. Controleer het project en je account.")),
+            _ if kind == Request::Auth => Err(Error::Stop("Aanmelden mislukt. Controleer het project en je account.")),
             StatusCode::UNAUTHORIZED => Err(Error::Stop("Sessie verlopen. Meld je opnieuw aan.")),
+            _ if kind == Request::Venues => {
+                let hint = match status {
+                    StatusCode::NOT_FOUND => "Controleer of de Data API aan staat en public.live_operator_venues bestaat in dit project.",
+                    StatusCode::FORBIDDEN => "Controleer de leesrechten voor authenticated op live_operator_venues.",
+                    StatusCode::BAD_REQUEST | StatusCode::NOT_ACCEPTABLE =>
+                        "Controleer de kolommen van live_operator_venues en het public-schema in de Data API.",
+                    _ => "Controleer de Live Marathon-migratie en de Data API van dit project.",
+                };
+                Err(Error::VenueQuery(status.as_u16(), hint))
+            }
             StatusCode::FORBIDDEN => Err(Error::Stop("Geen publicatierechten voor deze baan.")),
+            StatusCode::NOT_FOUND => Err(Error::Stop("Controleer of de functie publish_live_timing is geïnstalleerd in dit project.")),
             StatusCode::CONFLICT => Err(Error::Stop(
                 "Een andere desk heeft de stand gewijzigd. Controleer de baan en meld je opnieuw aan.",
             )),
@@ -111,7 +137,22 @@ impl Api {
             .client
             .post(format!("{}/auth/v1/token?grant_type={grant}", self.url))
             .json(&payload);
-        self.send(request, true).await
+        self.send(request, Request::Auth).await
+    }
+
+    async fn venues(&self, tokens: &Tokens) -> Result<Vec<Venue>, Error> {
+        let request = self
+            .client
+            .get(format!(
+                "{}/rest/v1/live_operator_venues?select=slug,name,allow_names,revision&order=name",
+                self.url
+            ))
+            .bearer_auth(&tokens.access_token);
+        let venues: Vec<Venue> = self.send(request, Request::Venues).await?;
+        if venues.is_empty() {
+            return Err(Error::Stop("Geen baan toegewezen. Laat de beheerder je account aan een baan koppelen in live_private.operators."));
+        }
+        Ok(venues)
     }
 }
 
@@ -133,17 +174,7 @@ impl Operator {
                 json!({ "email": email.trim(), "password": password }),
             )
             .await?;
-        let request = api
-            .client
-            .get(format!(
-                "{}/rest/v1/live_operator_venues?select=slug,name,allow_names,revision&order=name",
-                api.url
-            ))
-            .bearer_auth(&tokens.access_token);
-        let venues: Vec<Venue> = api.send(request, false).await?;
-        if venues.is_empty() {
-            return Err(Error::Stop("Aan dit account is nog geen baan toegewezen."));
-        }
+        let venues = api.venues(&tokens).await;
         Ok(Self {
             venues,
             api,
@@ -152,13 +183,7 @@ impl Operator {
         })
     }
 
-    pub(super) async fn write(
-        &mut self,
-        venue: &str,
-        revision: i64,
-        request_id: Uuid,
-        snapshot: Option<&Snapshot>,
-    ) -> Result<i64, Error> {
+    async fn renew_if_needed(&mut self) -> Result<(), Error> {
         if Instant::now() >= self.renew_at {
             self.tokens = self
                 .api
@@ -169,6 +194,23 @@ impl Operator {
                 .await?;
             self.renew_at = self.tokens.renew_at();
         }
+        Ok(())
+    }
+
+    pub async fn reload_venues(mut self) -> Result<Self, Error> {
+        self.renew_if_needed().await?;
+        self.venues = self.api.venues(&self.tokens).await;
+        Ok(self)
+    }
+
+    pub(super) async fn write(
+        &mut self,
+        venue: &str,
+        revision: i64,
+        request_id: Uuid,
+        snapshot: Option<&Snapshot>,
+    ) -> Result<i64, Error> {
+        self.renew_if_needed().await?;
         let request = self
             .api
             .client
@@ -180,7 +222,7 @@ impl Operator {
                 "p_request": request_id,
                 "p_snapshot": snapshot,
             }));
-        let confirmed: i64 = self.api.send(request, false).await?;
+        let confirmed: i64 = self.api.send(request, Request::Publish).await?;
         if revision.checked_add(1) != Some(confirmed) {
             return Err(Error::Stop(
                 "Onbekende versie van het livebord. Meld je opnieuw aan.",

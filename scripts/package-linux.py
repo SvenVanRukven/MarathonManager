@@ -22,7 +22,8 @@ def main():
     # Ship the documented entry point, never Cargo.toml, .env or a working tree.
     files = {name: root / name for name in (
         "README.md", ".env.example", "scripts/run.sh", "scripts/setup-postgres.sh",
-        "docs/race-rules.md", "docs/live-timing.md", "samples/recorded-race.json",
+        "docs/race-rules.md", "docs/live-timing.md", "supabase/check-live-timing.sql",
+        "samples/recorded-race.json",
         "samples/decoder.jsonl", "bolt/liveTiming.ts", "bolt/sample-board.json",
         "bolt/BOLT-PROMPT.md", "bolt/liveTiming.test.ts", "bolt/package.json",
         "bolt/package-lock.json",

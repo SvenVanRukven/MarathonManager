@@ -43,6 +43,8 @@ impl Publisher {
     ) -> Result<Self, Error> {
         let venue = operator
             .venues
+            .as_ref()
+            .map_err(|_| Error::Stop("Laad eerst de toegewezen banen."))?
             .get(venue_index)
             .cloned()
             .ok_or(Error::Stop("Kies een toegewezen baan."))?;

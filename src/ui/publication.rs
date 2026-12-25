@@ -81,10 +81,19 @@ impl LiveControls {
         self.login = None;
     }
 
-    fn sign_in(&mut self, runtime: &Runtime) {
+    fn load_venues(&mut self, runtime: &Runtime) {
         let (tx, rx) = oneshot::channel();
         self.error = None;
+        self.venue = None;
+        self.names = false;
+        self.confirm = false;
         self.login = Some(rx);
+        if let Some(operator) = self.operator.take() {
+            runtime.spawn(async move {
+                let _ = tx.send(operator.reload_venues().await);
+            });
+            return;
+        }
         let (url, key, email) = (self.url.clone(), self.key.clone(), self.email.clone());
         let password = std::mem::take(&mut self.password);
         runtime.spawn(async move {
@@ -159,7 +168,23 @@ impl LiveControls {
             } else if ui.button("Terug naar aanmelden").clicked() {
                 self.reset_race();
             }
+        } else if self.login.is_some() {
+            ui.spinner();
+            ui.label(hint("Baanrechten ophalen…"));
         } else if let Some(operator) = &self.operator {
+            let venues = match &operator.venues {
+                Ok(venues) => venues,
+                Err(error) => {
+                    ui.colored_label(ORANGE, error.to_string());
+                    ui.label(hint("Zie docs/live-timing.md voor de projectcontrole. Er is niets gepubliceerd."));
+                    if ui.add(action("Banen opnieuw laden")).clicked() {
+                        self.load_venues(runtime);
+                    } else if ui.button("Afmelden").clicked() {
+                        self.operator = None;
+                    }
+                    return None;
+                }
+            };
             ui.label(hint("Kies expliciet de baan waarvoor je bevoegd bent."));
             let previous = self.venue;
             egui::ComboBox::from_id_salt("authorized-venue")
@@ -167,11 +192,11 @@ impl LiveControls {
                 .truncate()
                 .selected_text(
                     self.venue
-                        .map(|i| operator.venues[i].name.as_str())
+                        .map(|i| venues[i].name.as_str())
                         .unwrap_or("Selecteer baan…"),
                 )
                 .show_ui(ui, |ui| {
-                    for (i, venue) in operator.venues.iter().enumerate() {
+                    for (i, venue) in venues.iter().enumerate() {
                         ui.selectable_value(
                             &mut self.venue,
                             Some(i),
@@ -189,7 +214,7 @@ impl LiveControls {
                 }
                 return None;
             };
-            let venue = &operator.venues[index];
+            let venue = &venues[index];
             if venue.allow_names {
                 if ui
                     .checkbox(&mut self.names, "Ook namen publiceren")
@@ -230,7 +255,7 @@ impl LiveControls {
             ui.label(hint(
                 "Aanmelden als baanoperator. De lokale timing werkt ook zonder verbinding.",
             ));
-            ui.add_enabled_ui(self.login.is_none(), |ui| {
+            ui.vertical(|ui| {
                 field(ui, "Project-URL", &mut self.url, "https://….supabase.co");
                 field(ui, "Publishable key", &mut self.key, "sb_publishable_…");
                 field(ui, "E-mailadres", &mut self.email, "Baanoperator");
@@ -242,12 +267,9 @@ impl LiveControls {
                         .desired_width(ui.available_width()),
                 );
                 if ui.add(action("Aanmelden")).clicked() {
-                    self.sign_in(runtime);
+                    self.load_venues(runtime);
                 }
             });
-            if self.login.is_some() {
-                ui.spinner();
-            }
         }
         None
     }

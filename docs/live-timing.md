@@ -28,6 +28,15 @@ where lower(u.email) = lower('operator@example.com');
 
 5. Repeat for each baan and operator. To remove access, delete just the corresponding assignment from `live_private.operators`. The server checks it on every write. The `allow_names` switch is `false` by default; only enable it if your organization is permitted to publish rider names. The operator must also opt in per publication. Turning off venue permission masks a previously named board in the public view; republish without names to replace the stored snapshot.
 
+### Signed in but no baan list?
+
+The website login and the desk's publishing permission are separate. **Aangemeld als** means that Supabase Auth accepted the sign-in. The next step is a read of `public.live_operator_venues`; it does not publish anything and does not require a loaded race. Earlier builds could display *Publicatie geweigerd* for this read.
+
+1. Check that the project URL and publishable key are from the **same Supabase project** as the site. In its SQL Editor run [check-live-timing.sql](../supabase/check-live-timing.sql). It is read-only; all five checks should be `true`.
+2. **HTTP 404**: make sure the Data API is enabled and `public` is exposed. If the Live Marathon objects are absent, install the migration above. **HTTP 400/406**: compare the view's columns with the migration. **HTTP 403**: check the migration's explicit `authenticated` grants. Do not rerun the entire migration over a partial installation, expose `live_private`, disable RLS or use an admin key. For objects recently added but not visible in PostgREST, run `notify pgrst, 'reload schema';` in the SQL Editor.
+3. **Geen baan toegewezen** means the query succeeded with no rows visible. Have the project administrator verify the specific account assignment using step 4 above. A successful spectator login does not automatically make someone an operator.
+4. Choose **Banen opnieuw laden** after the fix. If the session has expired, sign out and sign back in. Never share a password, refresh token or privileged key when reporting errors.
+
 ## 2. Publish from the desktop
 
 - Open **Live Marathon**. Set the project URL (`https://<project-ref>.supabase.co`) and publishable `sb_publishable_…` key from the Supabase **Connect** dialog. Optionally set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in the desk's `.env`. Plain HTTP is allowed only for a local development stack on loopback. Never use a database password, `sb_secret_…` or `service_role` as a project key.

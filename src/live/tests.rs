@@ -182,6 +182,82 @@ async fn request(
 }
 
 #[tokio::test]
+async fn sign_in_survives_missing_or_unassigned_venues_without_another_password_grant() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let peer = tokio::spawn(async move {
+        request(
+            &listener,
+            "POST /auth/v1/token?grant_type=password",
+            "200 OK",
+            json!({"access_token": "session", "refresh_token": "local", "expires_in": 3600}),
+        )
+        .await;
+        for (status, body) in [
+            (
+                "404 Not Found",
+                json!({"code":"PGRST205", "message":"private server text"}),
+            ),
+            ("403 Forbidden", json!({"code":"42501"})),
+            ("400 Bad Request", json!({"code":"42703"})),
+            ("200 OK", json!([])),
+            (
+                "200 OK",
+                json!([{"slug":"test","name":"Test","allow_names":false,"revision":0}]),
+            ),
+        ] {
+            let (headers, _) = request(
+                &listener,
+                "GET /rest/v1/live_operator_venues?",
+                status,
+                body,
+            )
+            .await;
+            assert!(headers.contains("authorization: Bearer session"));
+        }
+    });
+    timeout(Duration::from_secs(5), async {
+        let mut operator =
+            Operator::login(&url, "sb_publishable_test", "desk@example.test", "test")
+                .await
+                .unwrap();
+        for expected in ["HTTP 404", "HTTP 403", "HTTP 400", "Geen baan toegewezen"] {
+            let message = operator.venues.as_ref().err().unwrap().to_string();
+            assert!(message.contains(expected), "{message}");
+            assert!(!message.contains("private server text"));
+            assert!(!message.contains("Publicatie geweigerd"));
+            operator = operator.reload_venues().await.unwrap();
+        }
+        assert_eq!(operator.venues.unwrap()[0].slug, "test");
+        peer.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn failed_authentication_does_not_request_venues_or_expose_server_text() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let peer = tokio::spawn(async move {
+        request(
+            &listener,
+            "POST /auth/v1/token?grant_type=password",
+            "400 Bad Request",
+            json!({"message": "private details"}),
+        )
+        .await;
+    });
+    let error = Operator::login(&url, "sb_publishable_test", "desk@example.test", "test")
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("Aanmelden mislukt"));
+    assert!(!error.to_string().contains("private details"));
+    peer.await.unwrap();
+}
+
+#[tokio::test]
 async fn refresh_retry_coalescing_and_confirmed_hide() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
