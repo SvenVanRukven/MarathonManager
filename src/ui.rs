@@ -1,11 +1,15 @@
 //! Native race-day workspace. The UI renders a snapshot of the local desk.
 //! The clock, network state and navigation do not trigger database reloads.
+mod boards;
+mod clock;
 mod event;
+mod output;
 mod people;
 mod publication;
 mod race;
 mod style;
 mod timing;
+mod track;
 
 use std::time::{Duration, Instant};
 
@@ -31,6 +35,7 @@ enum Page {
     Race,
     Results,
     Timing,
+    Boards,
     Live,
     Archive,
 }
@@ -67,8 +72,11 @@ pub struct DeskApp {
     settings: event::Settings,
     roster: people::Roster,
     race: race::RaceControls,
+    clock: clock::RaceClock,
     timing: timing::Timing,
+    boards: boards::BoardControls,
     live: publication::LiveControls,
+    export_job: Option<output::ExportJob>,
     show_names: bool,
     last_tick: Instant,
     // Drop the feeds before the runtime that owns their tasks.
@@ -88,8 +96,11 @@ impl DeskApp {
             settings: Default::default(),
             roster: Default::default(),
             race: Default::default(),
+            clock: Default::default(),
             timing: Default::default(),
+            boards: Default::default(),
             live: Default::default(),
+            export_job: None,
             show_names: true,
             last_tick: Instant::now(),
             runtime,
@@ -109,9 +120,11 @@ impl DeskApp {
         let switched = self.view.race.as_ref().map(|r| r.id) != view.race.as_ref().map(|r| r.id);
         if switched {
             self.timing.disconnect();
+            self.boards.disconnect();
             self.live.reset_race();
             self.roster.reset_race();
             self.race = Default::default();
+            self.clock = Default::default();
             self.event_choice = view.event.as_ref().map(|e| e.id);
             if let Some(r) = &view.race {
                 self.settings = event::Settings::from(r);
@@ -212,6 +225,7 @@ impl DeskApp {
                             .color(WHITE),
                     );
                 });
+                let compact = ui.available_height() < 680.;
                 for (group, items) in [
                     (
                         "WEDSTRIJDDAG",
@@ -227,12 +241,13 @@ impl DeskApp {
                         "BEHEER",
                         &[
                             (Page::Timing, icon::PULSE, "Tijdwaarneming"),
+                            (Page::Boards, icon::MONITOR, "Borden"),
                             (Page::Live, icon::BROADCAST, "Live Marathon"),
                             (Page::Archive, icon::ARCHIVE, "Archief"),
                         ][..],
                     ),
                 ] {
-                    ui.add_space(24.);
+                    ui.add_space(if compact { 14. } else { 24. });
                     ui.label(
                         eyebrow(format!("   {group}")).color(Color32::from_rgb(138, 162, 200)),
                     );
@@ -240,7 +255,7 @@ impl DeskApp {
                     for &(page, glyph, text) in items {
                         let selected = self.page == page;
                         let (rect, response) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), 42.),
+                            vec2(ui.available_width(), if compact { 37. } else { 42. }),
                             egui::Sense::click(),
                         );
                         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -495,23 +510,16 @@ impl DeskApp {
             self.notice = None;
         }
     }
-
-    fn save(&mut self, name: &str, text: String) {
-        if let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() {
-            match std::fs::write(&path, text) {
-                Ok(()) => self.ok(format!("Opgeslagen in {}", path.display())),
-                Err(error) => self.error(error),
-            }
-        }
-    }
 }
 
 impl eframe::App for DeskApp {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let running = self.view.phase == "started";
+        // Fallback for housekeeping and feed processing, even when a clock
+        // widget isn't visible. Animation has its own wake-up source below.
         ctx.request_repaint_after(Duration::from_millis(if running || self.timing.running() {
             40
-        } else if self.live.busy() {
+        } else if self.live.busy() || self.boards.busy() || self.export_job.is_some() {
             200
         } else {
             1000
@@ -523,6 +531,7 @@ impl eframe::App for DeskApp {
         {
             self.notice = None;
         }
+        self.poll_export();
         self.live.poll();
         self.drain_timing();
         if running && self.last_tick.elapsed() >= Duration::from_millis(250) {
@@ -536,8 +545,9 @@ impl eframe::App for DeskApp {
             }
         }
         if self.view.loaded {
-            self.view.clock = format_gap_ms(self.view.elapsed_ms(Utc::now()));
+            self.clock.draw(&mut self.view, self.timing.playback_ms());
         }
+        self.boards.tick(&self.view);
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
@@ -555,15 +565,26 @@ impl eframe::App for DeskApp {
                     .inner_margin(if ui.available_height() < 740. { 16 } else { 24 }),
             )
             .show(ui, |ui| {
+                // The race controls appear after Start. Adding a scrollbar
+                // must not move the pause/finish buttons under the pointer.
+                let inner_scroll = ui.spacing().scroll;
+                if self.page == Page::Race {
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+                }
                 egui::ScrollArea::vertical()
                     .id_salt(("page", self.page))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        ui.spacing_mut().scroll = inner_scroll;
                         ui.spacing_mut().item_spacing.y = 14.;
                         if !self.view.loaded
                             && !matches!(
                                 self.page,
-                                Page::Home | Page::Archive | Page::Timing | Page::Live
+                                Page::Home
+                                    | Page::Archive
+                                    | Page::Timing
+                                    | Page::Boards
+                                    | Page::Live
                             )
                         {
                             self.need_event(ui);
@@ -576,11 +597,19 @@ impl eframe::App for DeskApp {
                             Page::Race => self.race_page(ui),
                             Page::Results => self.results(ui),
                             Page::Timing => self.timing_page(ui),
+                            Page::Boards => self.boards.show(ui, &self.view),
                             Page::Live => self.live_page(ui),
                             Page::Archive => self.archive(ui),
                         }
                     });
             });
         self.modal(ui.ctx());
+        // Re-evaluate after Start, pause/resume or navigation in this very
+        // frame, without requiring another mouse event to start the ticker.
+        self.clock.animate(
+            ui.ctx(),
+            self.runtime.handle(),
+            self.view.phase == "started" && matches!(self.page, Page::Race | Page::Live),
+        );
     }
 }

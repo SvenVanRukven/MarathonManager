@@ -93,12 +93,7 @@ impl DeskApp {
                 if ui.add_enabled(editable, secondary("Uit archief")).clicked() {
                     self.new_rider(Dialog::Pull, "");
                 }
-                if save_file(ui, "Uitvoer") {
-                    match self.desk.export_participants(&self.view.participants) {
-                        Ok(text) => self.save("deelnemers.tsv", text),
-                        Err(err) => self.error(err),
-                    }
-                }
+                self.export_buttons(ui, crate::export::Report::Participants);
             },
         );
         let total = self.view.riders.len();

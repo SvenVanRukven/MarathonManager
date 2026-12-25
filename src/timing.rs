@@ -1,5 +1,11 @@
-//! Simulated passings, recorded logs and live JSON Lines from a local timing
-//! bridge. Hardware-specific protocols belong on the bridge, not in the desk.
+//! Receive-only timing inputs. The desk consumes timestamped detections, never
+//! native decoder packets. The optional X2 SDK runs in a separate process.
+mod ammc;
+mod ubidium_feed;
+mod x2;
+
+pub use ubidium_feed::UbidiumSource;
+pub use x2::X2Source;
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -115,6 +121,7 @@ impl PassingSource for DecoderSource {
 pub enum DecoderEvent {
     Connected,
     Passing(PassingInput),
+    NumberedPassing { input: PassingInput, id: u64 },
     Closed(String),
 }
 
@@ -125,6 +132,20 @@ pub struct DecoderFeed {
 }
 
 impl DecoderFeed {
+    fn spawn<F>(handle: &Handle, reader: impl FnOnce(mpsc::Sender<DecoderEvent>) -> F) -> Self
+    where
+        F: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    {
+        let (tx, events) = mpsc::channel(FEED_CAPACITY);
+        let read = reader(tx.clone());
+        let task = handle.spawn(async move {
+            if let Err(reason) = read.await {
+                let _ = tx.send(DecoderEvent::Closed(reason)).await;
+            }
+        });
+        Self { events, task }
+    }
+
     pub fn try_recv(&mut self) -> Result<DecoderEvent, mpsc::error::TryRecvError> {
         self.events.try_recv()
     }
@@ -143,7 +164,9 @@ pub enum DecoderConnectError {
     InvalidHost,
     #[error("Vul een poortnummer van 1 tot en met 65535 in")]
     InvalidPort,
-    #[error("Poort 5403 is alleen voor de bereikbaarheidstest. Kies de poort van de JSONL-bridge")]
+    #[error(
+        "Poort 5403 is alleen voor de bereikbaarheidstest. Kies de poort van de uitvoerbridge"
+    )]
     ProbeOnly,
 }
 
@@ -158,9 +181,7 @@ pub enum DecoderProbeError {
 }
 
 impl DecoderSource {
-    /// Validate locally; DNS, connect and reads all run on the supplied runtime.
-    /// Only `DecoderEvent::Connected` confirms that TCP connected.
-    pub fn connect(&self, handle: &Handle) -> Result<DecoderFeed, DecoderConnectError> {
+    fn endpoint(&self) -> Result<(String, u16), DecoderConnectError> {
         let host = self.host.trim();
         if !valid_host(host) {
             return Err(DecoderConnectError::InvalidHost);
@@ -170,14 +191,16 @@ impl DecoderSource {
             5403 => return Err(DecoderConnectError::ProbeOnly),
             port => port,
         };
-        let host = host.to_owned();
-        let (tx, events) = mpsc::channel(FEED_CAPACITY);
-        let task = handle.spawn(async move {
-            if let Err(reason) = read_feed(&host, port, &tx).await {
-                let _ = tx.send(DecoderEvent::Closed(reason)).await;
-            }
-        });
-        Ok(DecoderFeed { events, task })
+        Ok((host.to_owned(), port))
+    }
+
+    /// Validate locally; DNS, connect and reads all run on the supplied runtime.
+    /// Only `DecoderEvent::Connected` confirms that TCP connected.
+    pub fn connect(&self, handle: &Handle) -> Result<DecoderFeed, DecoderConnectError> {
+        let (host, port) = self.endpoint()?;
+        Ok(DecoderFeed::spawn(handle, |tx| async move {
+            read_feed(&host, port, &tx).await
+        }))
     }
 
     /// Separate blocking reachability check. Does not read or write any data.
@@ -315,6 +338,9 @@ impl Default for TimingStatus {
                 SimulatedSource.describe(),
                 "Opgenomen logfile (JSON met transponder en tijd of offset_ms)".to_string(),
                 decoder.describe(),
+                "AMB via AMM Converter (WebSocket)".into(),
+                "MYLAPS X2 via SDK-lezer".into(),
+                "RACE RESULT Ubidium (gRPC/TLS)".into(),
             ],
         }
     }

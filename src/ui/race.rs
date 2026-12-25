@@ -1,6 +1,5 @@
 use super::*;
 use crate::live::average_kmh;
-use std::fmt::Write;
 
 #[derive(Default)]
 pub(super) struct RaceControls {
@@ -155,9 +154,15 @@ impl DeskApp {
         let height = (ui.ctx().content_rect().height() - 554.).max(140.);
         card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                for (i, label) in ["Huidige stand", "Doorkomsten", "Premies", "Logboek"]
-                    .iter()
-                    .enumerate()
+                for (i, label) in [
+                    "Huidige stand",
+                    "Doorkomsten",
+                    "Premies",
+                    "Logboek",
+                    "Baanbeeld",
+                ]
+                .iter()
+                .enumerate()
                 {
                     if tab(ui, *label, self.race.panel == i) {
                         self.race.panel = i;
@@ -169,6 +174,7 @@ impl DeskApp {
                 0 => self.stand_table(ui, height),
                 1 => self.passing_table(ui, height, false),
                 2 => self.sprint_table(ui),
+                4 => track::show(ui, &self.view, self.show_names, height),
                 _ => {
                     let events = &self.view.race_events;
                     table(
@@ -545,25 +551,8 @@ impl DeskApp {
             {
                 self.sync_archive();
             }
-            if finished && save_file(ui, "Uitvoer") {
-                let mut text =
-                    String::from("Rang\tBeennummer\tNaam\tRonden\tTijd\tStatus\tKop\tInt\n");
-                for r in &self.view.results {
-                    let rider = self.view.riders.iter().find(|v| v.id == r.rider_id);
-                    let _ = writeln!(
-                        text,
-                        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                        r.rank.map(|n| n.to_string()).unwrap_or_default(),
-                        rider.map_or("", |v| &v.bib),
-                        rider.map_or("", |v| &v.name),
-                        r.laps,
-                        r.time_ms.map(format_gap_ms).unwrap_or_default(),
-                        r.status,
-                        r.kop,
-                        r.interval
-                    );
-                }
-                self.save("uitslag.tsv", text);
+            if finished {
+                self.export_buttons(ui, crate::export::Report::Results);
             }
         });
         card(ui, |ui| {
@@ -580,6 +569,7 @@ impl DeskApp {
                 ui,
                 |ui| title(ui, icon::MEDAL, "Eindstand"),
                 |ui| {
+                    ui.checkbox(&mut self.show_names, "Namen");
                     if ui.add(secondary("Einde")).clicked()
                         && self.run(async |d| d.end_race().await)
                     {

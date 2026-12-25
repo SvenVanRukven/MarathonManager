@@ -52,20 +52,31 @@ class LinuxSetup(unittest.TestCase):
     def test_package_managers_only_install_missing_packages(self):
         mocks = """
             has() { return 1; }
+            has_file_chooser() { return 1; }
             dpkg-query() { return 1; }
             pacman() { return 1; }
         """
         apt = self.shell(mocks + "install_packages apt yes yes no")
         self.assertIn("apt-get update", apt)
         self.assertIn("postgresql postgresql-client", apt)
+        self.assertIn("xdg-desktop-portal-gtk", apt)
         self.assertNotIn("build-essential", apt)
+        self.assertNotIn("protobuf", apt)
         arch = self.shell(mocks + "install_packages pacman yes yes no")
         self.assertIn("pacman -S --needed postgresql", arch)
         self.assertIn("libxkbcommon", arch)
+        self.assertIn("xdg-desktop-portal-gtk", arch)
+        self.assertNotIn("protobuf", arch)
         self.assertNotIn("rustup", arch)
+        kde = self.shell(mocks + "has_file_chooser() { return 0; }; install_packages pacman yes no no")
+        self.assertNotIn("xdg-desktop-portal-gtk", kde)
+        self.assertNotIn("xdg-desktop-portal", self.shell(mocks + "install_packages apt no yes no"))
         (self.root / "Cargo.toml").touch()
+        apt_source = self.shell(mocks + "apt-cache() { return 1; }; install_packages apt yes no no")
+        self.assertIn("protobuf-compiler libprotobuf-dev", apt_source)
         source = self.shell(mocks + "install_packages pacman yes no no")
         self.assertIn("base-devel", source)
+        self.assertIn("protobuf", source)
         self.assertNotIn("postgresql", source)
         existing = self.shell("pacman() { return 0; }; install_packages pacman yes yes no")
         self.assertNotIn("root:", existing)

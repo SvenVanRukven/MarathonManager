@@ -2,7 +2,6 @@ use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, FontData, FontFamily, FontId, Frame, Layout, Margin,
     Rect, Response, RichText, Sense, Stroke, Ui,
 };
-use egui_phosphor::regular as icon;
 
 pub const NAVY: Color32 = Color32::from_rgb(16, 29, 54);
 pub const NAV_TEXT: Color32 = Color32::from_rgb(177, 194, 222);
@@ -386,9 +385,4 @@ pub fn table(
                 });
         });
     clicked
-}
-
-pub fn save_file(ui: &mut Ui, label: &str) -> bool {
-    ui.add(secondary(format!("{}  {label}", icon::DOWNLOAD_SIMPLE)))
-        .clicked()
 }

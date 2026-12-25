@@ -54,6 +54,7 @@ pub struct SimDecoderHandle {
     pub addr: SocketAddr,
     shared: Arc<Shared>,
     stop: oneshot::Sender<()>,
+    playback: Option<(Instant, f64)>,
 }
 
 impl SimDecoder {
@@ -100,9 +101,10 @@ impl SimDecoder {
         });
 
         let mut tasks = JoinSet::new();
+        let start = Instant::now();
+        let playback = (!scheduled.is_empty()).then_some((start, speed));
         if let Some(last) = scheduled.last() {
             // Absolute deadlines avoid accumulating scheduler delay over many laps.
-            let start = Instant::now();
             let deadline = move |ms: u64| {
                 Duration::try_from_secs_f64(ms as f64 / 1000.0 / speed)
                     .ok()
@@ -139,11 +141,23 @@ impl SimDecoder {
                 }
             }
         });
-        Ok(SimDecoderHandle { addr, shared, stop })
+        Ok(SimDecoderHandle {
+            addr,
+            shared,
+            stop,
+            playback,
+        })
     }
 }
 
 impl SimDecoderHandle {
+    /// The same monotonic timeline used to schedule the practice detections.
+    /// No passing is created, and its recorded time never depends on a repaint.
+    pub fn playback_ms(&self) -> Option<i64> {
+        self.playback
+            .map(|(start, speed)| (start.elapsed().as_secs_f64() * speed * 1000.) as i64)
+    }
+
     /// Inject a live passing. Panics for an invalid protocol field.
     pub fn inject(&self, transponder: &str, time_ms: u64) -> Passing {
         assert!(valid_field(transponder), "invalid simulator transponder");

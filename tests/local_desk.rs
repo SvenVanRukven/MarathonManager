@@ -132,6 +132,71 @@ async fn spare_chips_late_passings_and_reversible_corrections_survive_reload() -
 
 #[tokio::test]
 #[ignore = "requires a disposable pg_virtualenv cluster"]
+async fn finish_loop_resends_are_idempotent_without_losing_simultaneous_or_late_marks() -> Result<()>
+{
+    let mut desk = desk(10, 2).await?;
+    desk.begin().await?;
+    desk.start().await?;
+    let race = desk.view().await?.race.unwrap();
+    let start = race.started_at.unwrap();
+    let mark = |chip: &str, seconds: i64| PassingInput {
+        transponder: chip.into(),
+        decoder: "X2:7".into(),
+        ..passing(start + Duration::seconds(seconds))
+    };
+    for reading in [mark("1001", 60), mark("1002", 60), mark("1001", 30)] {
+        desk.decoder_passing(reading).await?;
+    }
+    desk.load_event(race.event_id).await?;
+    for reading in [mark("1001", 30), mark("1001", 60), mark("1002", 60)] {
+        desk.decoder_passing(reading).await?;
+    }
+    let view = desk.view().await?;
+    assert_eq!(view.passings.len(), 3);
+    assert!(view
+        .passings
+        .iter()
+        .all(|p| p.counted && p.source == "decoder"));
+    assert_eq!(view.stand[0].laps, 2);
+    assert_eq!(view.stand[1].laps, 1);
+    assert_eq!(
+        view.race_events
+            .iter()
+            .filter(|ev| ev.event_type == "Vertraagde doorkomst")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable pg_virtualenv cluster"]
+async fn ubidium_ids_are_per_device_and_preserved_over_a_restart() -> Result<()> {
+    let mut desk = desk(8, 1).await?;
+    desk.begin().await?;
+    desk.start().await?;
+    let race = desk.view().await?.race.unwrap();
+    let start = race.started_at.unwrap();
+    let mark = |device: &str, seconds| PassingInput {
+        decoder: device.into(),
+        ..passing(start + Duration::seconds(seconds))
+    };
+    desk.decoder_reading(mark("U-11001", 30), Some(u64::MAX))
+        .await?;
+    desk.load_event(race.event_id).await?;
+    desk.decoder_reading(mark("U-11001", 60), Some(u64::MAX))
+        .await?;
+    desk.decoder_reading(mark("U-11002", 60), Some(u64::MAX))
+        .await?;
+    let view = desk.view().await?;
+    assert_eq!(view.passings.len(), 2);
+    assert_eq!(view.stand[0].laps, 2);
+    assert_eq!(view.passings[0].decoder, "U-11002");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable pg_virtualenv cluster"]
 async fn simulator_ids_and_baseline_are_durable_even_across_new_connections() -> Result<()> {
     let mut desk = desk(10, 1).await?;
     desk.update_settings(RaceSettingsPatch {

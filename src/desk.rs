@@ -49,6 +49,9 @@ pub struct DeskView {
     pub phase: String,
     pub counters: CountersView,
     pub clock: String,
+    /// One presentation sample for the screen and serial displays. Never used
+    /// in scoring, the archive, passings or the published race snapshot.
+    pub display_ms: Option<i64>,
     pub riders: Vec<RiderRecord>,
     pub race_riders: Vec<crate::engine::EngineRider>,
     pub stand: Vec<StandRow>,
@@ -69,6 +72,10 @@ pub struct DeskView {
 }
 
 impl DeskView {
+    pub(crate) fn displayed_elapsed_ms(&self, now: DateTime<Utc>) -> i64 {
+        self.display_ms.unwrap_or_else(|| self.elapsed_ms(now))
+    }
+
     /// Replays and accelerated practice runs can be ahead of the wall clock.
     /// A race clock cannot be behind the last measured crossing.
     pub fn elapsed_ms(&self, now: DateTime<Utc>) -> i64 {
@@ -267,6 +274,7 @@ impl Desk {
                 ronden_te_gaan: counters.ronden_te_gaan,
             },
             clock,
+            display_ms: None,
             riders,
             race_riders: loaded.engine.riders.clone(),
             stand,
@@ -501,12 +509,27 @@ impl Desk {
     }
 
     pub async fn decoder_passing(&mut self, input: PassingInput) -> Result<(), DeskError> {
-        if input.time.is_none() || input.offset_ms.is_some() {
+        self.decoder_reading(input, None).await
+    }
+
+    pub async fn decoder_reading(
+        &mut self,
+        input: PassingInput,
+        passing_id: Option<u64>,
+    ) -> Result<(), DeskError> {
+        let (Some(at), None) = (input.time, input.offset_ms) else {
             return Err(DeskError::Message(
                 "Decoder vereist een tijdstip zonder offset_ms".into(),
             ));
-        }
-        self.apply_passing(input, PassingSourceKind::Decoder).await
+        };
+        // Ubidium IDs are unique per device. An X2 resend can have a different
+        // sequence number, so use the loop, UTC instant and chip instead.
+        let key = match passing_id {
+            Some(id) => format!("id:{id}"),
+            None => format!("{}:{}", at.timestamp_micros(), input.transponder.trim()),
+        };
+        self.apply_passing_with_id(input, PassingSourceKind::Decoder, Some(&key))
+            .await
     }
 
     pub async fn simulator_passing(
@@ -522,7 +545,7 @@ impl Desk {
             strength: i32::try_from(p.strength).map_err(range)?,
             decoder: p.decoder,
         };
-        self.apply_passing_with_id(input, PassingSourceKind::Simulated, Some(p.id))
+        self.apply_passing_with_id(input, PassingSourceKind::Simulated, Some(&p.id.to_string()))
             .await
     }
 
@@ -721,7 +744,7 @@ impl Desk {
         &mut self,
         input: PassingInput,
         source: PassingSourceKind,
-        external_id: Option<u64>,
+        external_id: Option<&str>,
     ) -> Result<(), DeskError> {
         if input.transponder.trim().is_empty() {
             return Err(DeskError::Message("Transponder is verplicht".into()));

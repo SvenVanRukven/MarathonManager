@@ -8,11 +8,13 @@ Native Rust race desk for marathon speed skating on Windows and Linux. The opera
 
 **Trying it without hardware?** Open **Overzicht → Oefenwedstrijd → Oefenwedstrijd aanmaken**, then **Wedstrijd → Start** and **Tijdwaarneming → Start oefensimulator · 10×**. Watch five fictional riders on **Wedstrijd** or **Live Marathon**. This creates a new local event, not an online broadcast.
 
+**Printing or connecting equipment?** Choose **Uitvoer · PDF** on **Deelnemers** or the finished **Uitslag**. For AMB/ProChip via AMM Converter, RACE RESULT Ubidium, the optional X2 SDK reader, **Wedstrijd → Baanbeeld**, and the two serial outputs in **Borden**, see the [Dutch equipment guide](docs/apparatuur.md).
+
 ## Requirements
 
 - A graphical desktop session (X11 or Wayland on Linux) and PostgreSQL. Keep timing, the optional archive, and Supabase in separate databases.
 - The Linux x86-64 download targets glibc 2.31 or newer. No Rust, Cargo or Node installation is needed for the download.
-- Source builds require Rust via rustup (`rust-toolchain.toml` pins 1.100.1), CMake and a C/C++ compiler. On Windows use Visual Studio Build Tools with Desktop development with C++ and NASM.
+- Source builds require Rust via rustup (`rust-toolchain.toml` pins 1.100.1), CMake, a C/C++ compiler and `protoc` with the Google protobuf include files for `ubidium-rs`. `./scripts/run.sh --setup` installs these packages on supported Linux distributions. On Windows use Visual Studio Build Tools with Desktop development with C++, NASM and a [Protocol Buffers compiler installation](https://protobuf.dev/installation/) on `PATH`. Prebuilt downloads do not need `protoc`.
 
 ## Linux · Ubuntu, Debian, CachyOS and Arch
 
@@ -68,15 +70,22 @@ The app applies `migrations/local.sql` on startup. It only contacts and migrates
 1. **Overzicht → Nieuw evenement** creates the event and first race. **Inlezen** reopens local records. The second menu selects the race within an event.
 2. **IJsbaan** sets the race distance, lap length, start line, duplicate window and finish rules. **Nieuwe wedstrijd** starts a separate race with the event's roster without erasing earlier results.
 3. **Deelnemers**: add, edit or remove entries before **Begin**. Use unique relation numbers, bibs and transponders; separate spare chips with commas. Select **Uit archief** to pull an existing rider. Already-raced riders are protected.
-4. **Wedstrijd**: switch on **Actief**, then **Begin · Verwerken → Start**. Use **Stil leggen** and **Hervatten** to pause and resume. **Gemist +1** adds a manual crossing. While paused, click a counted crossing under **Doorkomsten** to exclude or restore it.
+4. **Wedstrijd**: switch on **Actief**, then **Begin · Verwerken → Start**. Connect the finish feed between Begin and Start. Use **Stil leggen** and **Hervatten** to pause and resume. **Gemist +1** adds a manual crossing. While paused, click a counted crossing under **Doorkomsten** to exclude or restore it. **Baanbeeld** estimates positions for up to one measured lap, without changing the standings.
 5. **Tijdwaarneming**: connect a supported feed, simulate laps or replay a file. **Premiebel** and **Premie vastleggen** on **Wedstrijd** record the announcement and the actual ordered bibs. See [race rules](docs/race-rules.md) for scoring boundaries.
 6. **Live Marathon** shows local results even without Supabase. Publishing is off until a signed-in operator explicitly confirms a baan. The independent service never uses a legacy third-party publisher.
 7. **Finish** or auto finish stores the results locally. **Uitslag** exports the finish table and can synchronize the completed event to **Archief**.
 
+## Local exports
+
+**Uitvoer · PDF** saves an A4 landscape document with event, race, venue, date (if set), lap distance and numbered pages. It works offline using the bundled Inter font. Both lists cover the whole loaded race, not just filtered rows. Uncheck **Namen** before exporting to omit names and clubs. No transponder or relation numbers are printed. **TSV** keeps the original tab-separated spreadsheet files for Excel or LibreOffice Calc, including private names even with **Namen** off. Neither button publishes anything.
+
 ## Timing inputs
 
+- **AMB · AMMC**: reads AMM Converter's documented JSON WebSocket output, for example `127.0.0.1:9000`. Configure the exact finish loop when the exporter supplies `loop_id`.
+- **Ubidium**: uses [ubidium-rs](https://crates.io/crates/ubidium-rs) to subscribe to new RACE RESULT detections over gRPC/TLS. Enter the host, port (default `443`), device ID for certificate verification and finish input or active loop ID. Markers never count.
+- **X2 SDK**: reads new finish-loop passings through a separately built, trusted reader using your authorized MYLAPS SDK installation. [Build and connection instructions](docs/apparatuur.md#mylaps-x2-server-via-de-eigen-sdk-installatie). No vendor binaries or credentials are bundled.
 - **Simulator**: the supplied UTF-8 line protocol, not MYLAPS P3. Run `cargo run --locked --example decoder_sim -- 5601 0` for preloaded history or replace `0` with a playback speed. In a started race select **Simulator**, `127.0.0.1:5601` and **Verbinden**. The desk waits for `HELLO`, handles `PING`/`PONG`, requests `GETALL` on connect/reconnect and deduplicates `(race, source, decoder, id)` across restarts. `PASSING;id;chip;time_ms;hits;strength;decoder` uses milliseconds from race start. **Alle passings ophalen** requests history again. Only use the simulator with matching test riders (`T001`–`T005` for the built-in scenario).
-- **JSONL-bridge**: connect to a trusted local TCP bridge (default `127.0.0.1:5600`). Each newline-terminated UTF-8 object must include `transponder` and RFC 3339 `time` with timezone. Optional: `hits`, `strength`, `decoder`. See [sample](samples/decoder.jsonl). No offset, no raw vendor packets. The bridge must supply actual timestamps and run on a trusted network. **Test poort** tests reachability only. Port 5403 is reserved for probing; direct P3/X2 decoding is not included.
+- **JSONL-bridge**: connect to a trusted local TCP bridge (default `127.0.0.1:5600`). Each newline-terminated UTF-8 object must include `transponder` and RFC 3339 `time` with timezone. Optional: `hits`, `strength`, `decoder`. See [sample](samples/decoder.jsonl). No offset, no raw vendor packets. The bridge must supply actual timestamps and run on a trusted network. **Test poort** tests reachability only. Port 5403 is reserved for probing; the desktop does not speak raw P3.
 - **Logfile inlezen**: [sample](samples/recorded-race.json) contains a separate 3-lap scenario using `1001`, `1002`, `1003`, and unknown `9999`. Start a matching new race first. Each JSON passing has exactly one of `time` or `offset_ms`. Records are processed chronologically.
 
 ## Verification
@@ -94,4 +103,4 @@ bash tests/postgres/live_contracts.sh
 cd bolt && npm ci && npm test
 ```
 
-The database tests require Debian/Ubuntu `postgresql-common` with PostgreSQL installed. They run in **throwaway clusters only**. Both the fresh installation and Bolt upgrade are tested. The SQL fixture substitutes Auth identities and records broadcast arguments; never install the stubs on Supabase. The spectator and operator API tests use Node 22.18+ and do not need project keys.
+The database tests require Debian/Ubuntu `postgresql-common` with PostgreSQL installed. They run in **throwaway clusters only**. Both the fresh installation and Bolt upgrade are tested. The SQL fixture substitutes Auth identities and records broadcast arguments; never install the stubs on Supabase. The spectator and operator API tests use Node 22.18+ and do not need project keys. On Linux, the desktop tests use pseudo-terminals and a test-only C++17 callback fixture (`g++` or `CXX`); these do not certify a physical display or a particular MYLAPS SDK.
