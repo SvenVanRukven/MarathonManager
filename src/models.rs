@@ -1,4 +1,4 @@
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -31,6 +31,8 @@ pub struct RaceRecord {
     pub event_id: Uuid,
     pub name: String,
     pub planned_laps: i32,
+    #[serde(default = "default_lap_length")]
+    pub lap_length_m: i32,
     pub start_at_finish: bool,
     pub auto_finish: bool,
     pub auto_finish_laps_behind: i32,
@@ -39,7 +41,61 @@ pub struct RaceRecord {
     pub phase: String,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
+    /// Alternating pause/resume instants. A final unpaired pause stops the clock.
+    #[serde(default)]
+    pub pause_times: Vec<DateTime<Utc>>,
     pub next_finish_rank: i32,
+}
+
+fn default_lap_length() -> i32 {
+    400
+}
+
+impl RaceRecord {
+    /// The desk clock, including a finish in a replay ahead of wall-clock time.
+    pub fn elapsed_ms(&self, now: DateTime<Utc>) -> i64 {
+        let Some(start) = self.started_at else {
+            return 0;
+        };
+        // A replay may put the latest pause/resume ahead of the PC clock.
+        // Only the display clock has this floor; historical rider times do not.
+        let end = self
+            .finished_at
+            .unwrap_or_else(|| match self.pause_times.last() {
+                Some(&last) if self.pause_times.len() % 2 == 1 => last,
+                Some(&last) => now.max(last),
+                None => now,
+            });
+        racing_time(start, end, &self.pause_times)
+            .num_milliseconds()
+            .max(0)
+    }
+}
+
+/// Subtract only pauses overlapping this interval. Raw chip and finish timestamps
+/// stay in UTC; a later pause must never shorten a previously completed lap.
+pub(crate) fn racing_time(
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+    pause_times: &[DateTime<Utc>],
+) -> Duration {
+    let mut elapsed = until - from;
+    for pause in pause_times.chunks(2) {
+        let start = pause[0].max(from);
+        let end = pause.get(1).copied().unwrap_or(until).min(until);
+        if end > start {
+            elapsed -= end - start;
+        }
+    }
+    elapsed
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Sprint {
+    pub round: i32,
+    pub lap: i32,
+    pub bibs: Vec<String>,
+    pub at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,7 +200,7 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct RiderPatch {
     pub relnr: Option<String>,
     pub bib: Option<String>,
@@ -155,9 +211,10 @@ pub struct RiderPatch {
     pub competition: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct RaceSettingsPatch {
     pub planned_laps: Option<i32>,
+    pub lap_length_m: Option<i32>,
     pub start_at_finish: Option<bool>,
     pub auto_finish: Option<bool>,
     pub auto_finish_laps_behind: Option<i32>,

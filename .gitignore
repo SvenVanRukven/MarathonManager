@@ -1,3 +1,9 @@
 /target
 .env
+postgres.env
+__pycache__/
 *.log
+/supabase/.temp/
+/supabase/.branches/
+node_modules/
+.netlify/

@@ -1,0 +1,44 @@
+{
+  "venue_slug": "testbaan",
+  "venue_name": "Testbaan",
+  "revision": 7,
+  "updated_at": "2026-12-25T18:01:04Z",
+  "snapshot": {
+    "schema_version": 1,
+    "event_id": "640412cf-11a3-4f9b-ab73-706abec18ba4",
+    "event_name": "Wintercup",
+    "event_date": "2026-12-25",
+    "race_id": "d4354f83-f917-4587-9670-9883b9a482f3",
+    "race_name": "Dames · 40 ronden",
+    "phase": "started",
+    "lap_length_m": 400,
+    "planned_laps": 40,
+    "elapsed_ms": 64000,
+    "captured_at": "2026-12-25T18:01:04Z",
+    "kop": 2,
+    "peloton": 2,
+    "remaining": 38,
+    "active": 2,
+    "standings": [
+      {
+        "position": 1, "bib": "17", "name": null, "laps": 2,
+        "time_ms": 62000, "last_lap_ms": 30400, "fastest_lap_ms": 30400,
+        "average_kmh": 46.5, "group": "Peloton", "status": "onderweg",
+        "behind": "", "interval": "", "finish_rank": null
+      },
+      {
+        "position": 2, "bib": "09", "name": null, "laps": 2,
+        "time_ms": 63000, "last_lap_ms": 31000, "fastest_lap_ms": 31000,
+        "average_kmh": 45.7, "group": "Peloton", "status": "onderweg",
+        "behind": "1.000", "interval": "1.000", "finish_rank": null
+      }
+    ],
+    "passings": [
+      { "bib": "09", "lap": 2, "at": "2026-12-25T18:01:03Z" },
+      { "bib": "17", "lap": 2, "at": "2026-12-25T18:01:02Z" },
+      { "bib": "09", "lap": 1, "at": "2026-12-25T18:00:32Z" },
+      { "bib": "17", "lap": 1, "at": "2026-12-25T18:00:31.600Z" }
+    ],
+    "sprints": [{ "lap": 2, "bibs": ["17", "09"] }]
+  }
+}
