@@ -6,6 +6,7 @@ use std::fmt::Write;
 pub(super) struct RaceControls {
     pub rider: Option<Uuid>,
     sprint: String,
+    sprint_lap: i32,
     panel: usize,
 }
 
@@ -250,6 +251,7 @@ impl DeskApp {
                         .clicked()
                     {
                         self.race.sprint.clear();
+                        self.race.sprint_lap = self.view.counters.kop;
                         self.open(Dialog::Sprint);
                     }
                 });
@@ -361,7 +363,7 @@ impl DeskApp {
         );
     }
 
-    pub(super) fn passing_table(&self, ui: &mut Ui, height: f32, technical: bool) {
+    pub(super) fn passing_table(&mut self, ui: &mut Ui, height: f32, technical: bool) {
         if self.view.passings.is_empty() {
             empty(
                 ui,
@@ -387,13 +389,17 @@ impl DeskApp {
             ]);
         }
         columns.push(("Verwerking", if technical { 190. } else { 140. }));
-        table(
+        let editable = self.view.phase == "paused" && self.page != Page::Live;
+        if editable {
+            ui.label(hint("Klik op een meting om deze uit te sluiten of te herstellen. De ronden worden opnieuw berekend."));
+        }
+        let picked = table(
             ui,
             "passings",
             &columns,
             self.view.passings.len(),
             height,
-            false,
+            editable,
             |i| {
                 let p = &self.view.passings[i];
                 let mut out = vec![
@@ -419,6 +425,42 @@ impl DeskApp {
                 out
             },
         );
+        if let Some(i) = picked {
+            let p = &self.view.passings[i];
+            let exclude = p.reden != crate::engine::EXCLUDED;
+            if let Some(rider) = p
+                .rider_id
+                .filter(|_| p.counted || !exclude || p.reden == crate::engine::BASELINE)
+            {
+                self.open(Dialog::Passing {
+                    rider,
+                    id: p.id,
+                    exclude,
+                });
+            } else {
+                self.error("Deze doorkomst is al door de tijdwaarneming genegeerd.");
+            }
+        }
+    }
+
+    pub(super) fn passing_dialog(&mut self, ui: &mut Ui, rider: Uuid, id: i64, exclude: bool) {
+        let action_name = if exclude { "Uitsluiten" } else { "Herstellen" };
+        ui.label(bold(format!("Meting {id} · {action_name}"), 21.));
+        if let Some(p) = self.view.passings.iter().find(|p| p.id == id) {
+            ui.label(format!("Beennummer {} · {}", p.bib, p.tijd));
+        }
+        ui.label("De oorspronkelijke meting blijft bewaard. Deze correctie verschijnt in het logboek en op het livebord als je publiceert.");
+        ui.horizontal(|ui| {
+            if ui.add(action(action_name)).clicked()
+                && self.run(async move |d| d.set_excluded(rider, id, exclude).await)
+            {
+                self.dialog = None;
+                self.ok("Ronden opnieuw berekend.");
+            }
+            if ui.add(secondary("Annuleren")).clicked() {
+                ui.close();
+            }
+        });
     }
 
     fn sprint_table(&self, ui: &mut Ui) {
@@ -462,7 +504,7 @@ impl DeskApp {
             ui.label(bold("Premie vastleggen", 22.));
             ui.label(format!(
                 "Ronde {} · Voer maximaal tien beennummers in op volgorde van binnenkomst.",
-                self.view.counters.kop
+                self.race.sprint_lap
             ));
             field(ui, "Beennummers", &mut self.race.sprint, "Bijv. 12, 05, 7");
         }
@@ -472,7 +514,8 @@ impl DeskApp {
                     && self.run(async |d| d.finish().await)
             } else if ui.add(action("Uitslag vastleggen")).clicked() {
                 let bibs = self.race.sprint.split(',').map(str::to_owned).collect();
-                self.run(async move |d| d.record_sprint(bibs).await)
+                let lap = self.race.sprint_lap;
+                self.run(async move |d| d.record_sprint_at(lap, bibs).await)
             } else {
                 false
             };

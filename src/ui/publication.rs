@@ -92,15 +92,17 @@ impl LiveControls {
         });
     }
 
-    fn form(&mut self, ui: &mut Ui, runtime: &Runtime, view: &DeskView) {
+    fn form(&mut self, ui: &mut Ui, runtime: &Runtime, view: &DeskView) -> Option<Dialog> {
         title(ui, icon::BROADCAST, "Supabase");
+        if self.operator.is_some() || self.publisher.is_some() {
+            ui.label(hint(format!("Aangemeld als {}", self.email.trim())));
+        }
         if let Some(error) = &self.error {
             ui.colored_label(RED, error);
         }
         if let Some(p) = &self.publisher {
             ui.label(bold(format!("{}   /{}", p.venue.name, p.venue.slug), 16.));
             let mut hide = false;
-            let mut leave = false;
             match p.status() {
                 Status::Sending => {
                     ui.spinner();
@@ -148,16 +150,13 @@ impl LiveControls {
                     ));
                 }
                 if hide && ui.add(secondary("Bord verbergen")).clicked() {
-                    self.confirm = true;
+                    return Some(Dialog::Hide);
                 }
                 ui.label(hint("Stoppen beëindigt de verbinding. De laatst bevestigde stand blijft op de website staan."));
                 if ui.add(secondary("Stoppen en afmelden")).clicked() {
-                    leave = true;
+                    return Some(Dialog::StopPublishing);
                 }
             } else if ui.button("Terug naar aanmelden").clicked() {
-                leave = true;
-            }
-            if leave {
                 self.reset_race();
             }
         } else if let Some(operator) = &self.operator {
@@ -188,14 +187,21 @@ impl LiveControls {
                 if ui.button("Afmelden").clicked() {
                     self.operator = None;
                 }
-                return;
+                return None;
             };
             let venue = &operator.venues[index];
-            ui.add_enabled(
-                venue.allow_names,
-                egui::Checkbox::new(&mut self.names, "Ook namen publiceren"),
-            )
-            .on_disabled_hover_text("De baanbeheerder staat alleen beennummers toe.");
+            if venue.allow_names {
+                if ui
+                    .checkbox(&mut self.names, "Ook namen publiceren")
+                    .changed()
+                {
+                    self.confirm = false;
+                }
+            } else {
+                ui.label(hint(
+                    "De baanbeheerder staat alleen beennummers toe. Namen blijven op de desk.",
+                ));
+            }
             if let (Some(e), Some(r)) = (&view.event, &view.race) {
                 ui.label(bold(format!("{}  ·  {}", e.name, r.name), 14.));
                 ui.label(hint(format!(
@@ -243,6 +249,7 @@ impl LiveControls {
                 ui.spinner();
             }
         }
+        None
     }
 }
 
@@ -315,10 +322,8 @@ impl DeskApp {
                 });
             }
             card(right, |ui| {
-                self.live.form(ui, &self.runtime, &self.view);
-                if self.live.publisher.is_some() && self.live.confirm {
-                    self.live.confirm = false;
-                    self.open(Dialog::Hide);
+                if let Some(dialog) = self.live.form(ui, &self.runtime, &self.view) {
+                    self.open(dialog);
                 }
                 ui.separator();
                 ui.label(hint("Transponders, relatienummers en privégegevens van de inschrijving blijven op de desk."));
@@ -326,13 +331,33 @@ impl DeskApp {
         });
     }
 
-    pub(super) fn hide_dialog(&mut self, ui: &mut Ui) {
-        ui.label(bold("Openbaar bord verbergen?", 21.));
-        ui.label("De publieke stand van deze baan wordt gewist. De wedstrijd en alle lokale gegevens blijven behouden.");
+    pub(super) fn publication_dialog(&mut self, ui: &mut Ui, dialog: Dialog) {
+        let clear = dialog == Dialog::Hide;
+        if clear {
+            ui.label(bold("Openbaar bord verbergen?", 21.));
+            ui.label("De publieke stand van deze baan wordt gewist. De wedstrijd en alle lokale gegevens blijven behouden.");
+        } else {
+            ui.label(bold("Publicatie stoppen?", 21.));
+            ui.label("Niet-bevestigde wijzigingen gaan niet mee. De laatste online stand blijft zichtbaar. Kies Bord verbergen om die te wissen.");
+        }
         ui.horizontal(|ui| {
-            if ui.add(action("Verbergen").fill(RED)).clicked() {
-                if let Some(p) = &self.live.publisher {
-                    p.hide();
+            if ui
+                .add(
+                    action(if clear {
+                        "Verbergen"
+                    } else {
+                        "Stop bevestigen"
+                    })
+                    .fill(RED),
+                )
+                .clicked()
+            {
+                if clear {
+                    if let Some(p) = &self.live.publisher {
+                        p.hide();
+                    }
+                } else {
+                    self.live.reset_race();
                 }
                 self.dialog = None;
             }

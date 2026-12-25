@@ -31,6 +31,7 @@ pub enum PassingSourceKind {
     Simulated,
     Recorded,
     Decoder,
+    Manual,
 }
 
 impl PassingSourceKind {
@@ -39,6 +40,7 @@ impl PassingSourceKind {
             Self::Simulated => "simulated",
             Self::Recorded => "recorded",
             Self::Decoder => "decoder",
+            Self::Manual => "manual",
         }
     }
 }

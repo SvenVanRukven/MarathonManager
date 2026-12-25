@@ -75,6 +75,103 @@ fn passing(time: DateTime<Utc>) -> PassingInput {
 
 #[tokio::test]
 #[ignore = "requires a disposable pg_virtualenv cluster"]
+async fn spare_chips_late_passings_and_reversible_corrections_survive_reload() -> Result<()> {
+    let mut desk = desk(10, 2).await?;
+    let view = desk.view().await?;
+    let rider = view.riders[0].id;
+    let event = view.event.unwrap().id;
+    let change = |s: &str| RiderPatch {
+        transponder: Some(s.into()),
+        ..Default::default()
+    };
+    desk.update_rider(rider, change("1001, spare")).await?;
+    assert!(desk
+        .update_rider(view.riders[1].id, change("spare"))
+        .await
+        .is_err());
+    desk.store.migrate().await?;
+    desk.load_event(event).await?;
+    assert_eq!(
+        desk.view().await?.riders[0].transponder.as_deref(),
+        Some("1001, spare")
+    );
+    desk.begin().await?;
+    desk.start().await?;
+    let at = desk.view().await?.race.unwrap().started_at.unwrap();
+    for (chip, seconds) in [("1001", 30), ("spare", 90), ("1001", 60), ("spare", 61)] {
+        desk.decoder_passing(PassingInput {
+            transponder: chip.into(),
+            ..passing(at + Duration::seconds(seconds))
+        })
+        .await?;
+    }
+    let timed = desk.view().await?;
+    let mark = timed
+        .passings
+        .iter()
+        .find(|p| p.passed_at == at + Duration::seconds(60))
+        .unwrap();
+    assert_eq!(mark.lap, Some(2));
+    assert_eq!(timed.passings[0].lap, Some(3));
+    assert!(!timed.passings[1].counted);
+    assert_eq!(timed.race_riders[0].last_lap_ms, Some(30_000));
+    assert!(desk.set_excluded(rider, mark.id, true).await.is_err());
+    desk.pause().await?;
+    desk.set_excluded(rider, mark.id, true).await?;
+    desk.load_event(event).await?;
+    let excluded = desk.view().await?;
+    assert_eq!(excluded.race_riders[0].laps, 2);
+    assert_eq!(excluded.race_riders[0].last_lap_ms, Some(60_000));
+    assert_eq!(excluded.passings[0].lap, Some(2));
+    assert_eq!(excluded.passings.len(), 4);
+    desk.set_excluded(rider, mark.id, false).await?;
+    desk.load_event(event).await?;
+    assert_eq!(desk.view().await?.race_riders[0].laps, 3);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable pg_virtualenv cluster"]
+async fn simulator_ids_and_baseline_are_durable_even_across_new_connections() -> Result<()> {
+    let mut desk = desk(10, 1).await?;
+    desk.update_settings(RaceSettingsPatch {
+        start_at_finish: Some(false),
+        ..Default::default()
+    })
+    .await?;
+    desk.begin().await?;
+    desk.start().await?;
+    let sample = |id, time_ms| marathon_manager::simulator::Passing {
+        id,
+        time_ms,
+        transponder: "1001".into(),
+        hits: 12,
+        strength: 56,
+        decoder: "SIM1".into(),
+    };
+    desk.simulator_passing(sample(1, 5_000)).await?;
+    let first = desk.view().await?;
+    assert_eq!(first.race_riders[0].laps, 0);
+    assert_eq!(first.passings[0].reden, "startmeting");
+    let event = first.event.unwrap().id;
+    desk.load_event(event).await?;
+    desk.simulator_passing(sample(2, 35_000)).await?;
+    desk.load_event(event).await?;
+    desk.simulator_passing(sample(1, 5_000)).await?;
+    desk.simulator_passing(sample(2, 75_000)).await?;
+    let view = desk.view().await?;
+    assert_eq!(view.passings.len(), 2);
+    assert_eq!(view.race_riders[0].laps, 1);
+    assert_eq!(view.race_riders[0].fastest_lap_ms, Some(30_000));
+    assert_eq!(
+        view.race_riders[0].elapsed_ms(view.race.as_ref().unwrap()),
+        Some(35_000)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable pg_virtualenv cluster"]
 async fn unavailable_or_invalid_archive_does_not_block_startup_or_timing() -> Result<()> {
     let (local, archive) = databases().await?;
     for url in [format!("{archive}_missing"), "bad URL".into()] {

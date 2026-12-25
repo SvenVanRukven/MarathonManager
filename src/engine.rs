@@ -7,8 +7,13 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::models::{racing_time, RaceRecord, RiderRecord};
+use crate::models::{racing_time, PassingRecord, RaceRecord, RiderRecord};
 use crate::timing::IncomingPassing;
+
+pub(crate) const BASELINE: &str = "startmeting";
+pub(crate) const EXCLUDED: &str = "handmatig uitgesloten";
+pub(crate) const LATE: &str = "vertraagde doorkomst";
+pub(crate) const TOO_SOON: &str = "dubbele doorkomst binnen het venster";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,9 +104,36 @@ pub struct EngineRider {
 }
 
 impl EngineRider {
+    pub fn chips(&self) -> impl Iterator<Item = &str> {
+        self.transponder
+            .iter()
+            .flat_map(|s| s.split(','))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
     /// Total riding time at this rider's finish or most recent completed lap.
     pub fn elapsed_ms(&self, race: &RaceRecord) -> Option<i64> {
         self.time_at_mark(race.started_at, &race.pause_times)
+    }
+
+    fn complete_lap(
+        &mut self,
+        started: Option<DateTime<Utc>>,
+        pauses: &[DateTime<Utc>],
+        at: DateTime<Utc>,
+    ) {
+        self.last_lap_ms = self
+            .last_passing_at
+            .or(started)
+            .map(|prev| racing_time(prev, at, pauses).num_milliseconds());
+        if let Some(ms) = self.last_lap_ms {
+            self.fastest_lap_ms = Some(self.fastest_lap_ms.map_or(ms, |best| best.min(ms)));
+        }
+        self.laps += 1;
+        self.last_passing_at = Some(at);
+        self.lap_reached_at = Some(at);
+        self.status = RiderStatus::Onderweg;
     }
 
     fn time_at_mark(
@@ -316,7 +348,7 @@ impl RaceEngine {
         let rider_id = self
             .riders
             .iter()
-            .find(|r| r.transponder.as_deref() == Some(passing.transponder.as_str()))
+            .find(|r| r.chips().any(|chip| chip == passing.transponder))
             .map(|r| r.id);
 
         let Some(rider_id) = rider_id else {
@@ -368,7 +400,7 @@ impl RaceEngine {
                 return PassingDecision {
                     rider_id: Some(rider_id),
                     counted: false,
-                    ignore_reason: Some("dubbele doorkomst binnen het venster".into()),
+                    ignore_reason: Some(if passing.time < last { LATE } else { TOO_SOON }.into()),
                     lap_after: Some(rider.laps),
                 };
             }
@@ -383,7 +415,7 @@ impl RaceEngine {
             return PassingDecision {
                 rider_id: Some(rider_id),
                 counted: false,
-                ignore_reason: Some("startmeting".into()),
+                ignore_reason: Some(BASELINE.into()),
                 lap_after: Some(0),
             };
         }
@@ -416,6 +448,52 @@ impl RaceEngine {
         let now = self.control_time(now);
         self.count_lap(rider_id, now);
         self.after_progress(now);
+        Ok(())
+    }
+
+    /// Exceptional path for late or corrected crossings. Normal detections
+    /// need only the latest mark; here we rederive the affected rider's laps
+    /// in timestamp order, including the new neighbours of a removed mark.
+    pub(crate) fn recount_laps(
+        &mut self,
+        rider_id: Uuid,
+        history: &mut [PassingRecord],
+    ) -> Result<(), EngineError> {
+        let rider = self
+            .riders
+            .iter_mut()
+            .find(|r| r.id == rider_id && r.status.racing())
+            .ok_or_else(|| {
+                EngineError::Invalid("Alleen rijders in koers kunnen worden gecorrigeerd.".into())
+            })?;
+        rider.last_passing_at = None;
+        rider.lap_reached_at = None;
+        rider.laps = 0;
+        rider.fastest_lap_ms = None;
+        rider.last_lap_ms = None;
+        history.sort_by_key(|r| (r.passed_at, r.id));
+        for record in history.iter_mut() {
+            record.counted = false;
+            record.lap_after = None;
+            if record.ignore_reason.as_deref() == Some(EXCLUDED) {
+                continue;
+            }
+            let at = record.passed_at;
+            if !self.start_at_finish && rider.last_passing_at.is_none() && record.source != "manual"
+            {
+                record.ignore_reason = Some(BASELINE.into());
+                rider.last_passing_at = Some(at);
+            } else {
+                rider.complete_lap(self.started_at, &self.pause_times, at);
+                record.counted = true;
+                record.ignore_reason = None;
+            }
+            record.lap_after = Some(rider.laps);
+        }
+        self.last_counted_at = self.riders.iter().filter_map(|r| r.lap_reached_at).max();
+        if let Some(last) = self.last_counted_at {
+            self.after_progress(last);
+        }
         Ok(())
     }
 
@@ -558,22 +636,7 @@ impl RaceEngine {
 
     fn count_lap(&mut self, rider_id: Uuid, at: DateTime<Utc>) {
         if let Some(rider) = self.riders.iter_mut().find(|r| r.id == rider_id) {
-            let lap_ms = rider
-                .lap_reached_at
-                .or(rider.last_passing_at)
-                .or(self.started_at)
-                .map(|prev| racing_time(prev, at, &self.pause_times).num_milliseconds());
-            rider.laps += 1;
-            rider.last_lap_ms = lap_ms;
-            if let Some(ms) = lap_ms {
-                rider.fastest_lap_ms = Some(match rider.fastest_lap_ms {
-                    Some(best) => best.min(ms),
-                    None => ms,
-                });
-            }
-            rider.last_passing_at = Some(at);
-            rider.lap_reached_at = Some(at);
-            rider.status = RiderStatus::Onderweg;
+            rider.complete_lap(self.started_at, &self.pause_times, at);
         }
         self.last_counted_at = Some(self.last_counted_at.map_or(at, |last| last.max(at)));
     }

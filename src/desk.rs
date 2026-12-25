@@ -7,12 +7,14 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::db::{Store, StoreError, SyncReport};
+use crate::db::{laps::Change, Store, StoreError, SyncReport};
 use crate::deelnemers::{
     not_ready_rows, participant_rows, stand_export, unknown_chip_rows, NotReadyRow, ParticipantRow,
     UnknownChipRow,
 };
-use crate::engine::{format_gap_ms, EngineError, RaceEngine, RacePhase, StandRow};
+use crate::engine::{
+    format_gap_ms, EngineError, PassingDecision, RaceEngine, RacePhase, StandRow, LATE,
+};
 pub use crate::models::Sprint;
 use crate::models::{
     racing_time, CentralResultRow, CentralRider, EventRecord, NewEvent, NewRider, PassingInput,
@@ -108,6 +110,8 @@ pub struct CountersView {
 
 #[derive(Debug, Clone, Default)]
 pub struct PassingView {
+    pub id: i64,
+    pub rider_id: Option<Uuid>,
     pub passed_at: DateTime<Utc>,
     pub tijd: String,
     pub lap: Option<i32>,
@@ -210,6 +214,8 @@ impl Desk {
             .map(|passing| {
                 let rider = passing.rider_id.and_then(|id| rider_by_id.get(&id));
                 PassingView {
+                    id: passing.id,
+                    rider_id: passing.rider_id,
                     passed_at: passing.passed_at,
                     tijd: match race.started_at {
                         Some(start)
@@ -435,8 +441,59 @@ impl Desk {
     }
 
     pub async fn missed(&mut self, rider_id: Uuid) -> Result<(), DeskError> {
-        self.change_engine("Gemist", |race, now| race.missed(rider_id, now))
-            .await
+        let previous = self.engine()?;
+        let mut next = previous.clone();
+        let now = postgres_time(Utc::now());
+        next.missed(rider_id, now)?;
+        let rider = next
+            .riders
+            .iter()
+            .find(|r| r.id == rider_id)
+            .expect("validated rider");
+        let passing = IncomingPassing {
+            transponder: rider.chips().next().unwrap_or_default().to_owned(),
+            time: rider.lap_reached_at.unwrap_or(now),
+            hits: 0,
+            strength: 0,
+            decoder: "desk".into(),
+            source: PassingSourceKind::Manual,
+        };
+        let decision = PassingDecision {
+            rider_id: Some(rider_id),
+            counted: true,
+            ignore_reason: None,
+            lap_after: Some(rider.laps),
+        };
+        self.store
+            .commit_change(
+                previous,
+                &next,
+                Some((&passing, &decision, None)),
+                Some((now, "Gemist", &rider.bib)),
+            )
+            .await?;
+        *self.engine_mut()? = next;
+        Ok(())
+    }
+
+    pub async fn set_excluded(
+        &mut self,
+        rider: Uuid,
+        id: i64,
+        excluded: bool,
+    ) -> Result<(), DeskError> {
+        let previous = self.engine()?;
+        if previous.phase != RacePhase::Paused {
+            return Err(DeskError::Message(
+                "Leg de wedstrijd stil om een meting te corrigeren.".into(),
+            ));
+        }
+        let next = self
+            .store
+            .adjust_laps(previous, rider, Change::Exclude { id, excluded })
+            .await?;
+        *self.engine_mut()? = next;
+        Ok(())
     }
 
     pub async fn end_race(&mut self) -> Result<(), DeskError> {
@@ -494,7 +551,7 @@ impl Desk {
                 .iter()
                 .filter(|rider| rider.status.racing())
                 .filter_map(|rider| {
-                    let chip = rider.transponder.clone()?;
+                    let chip = rider.chips().next()?.to_owned();
                     let earliest = rider
                         .last_passing_at
                         .map(|time| {
@@ -525,7 +582,29 @@ impl Desk {
         Ok(())
     }
 
-    pub async fn replay_log(&mut self, log: RecordedLog) -> Result<(), DeskError> {
+    pub async fn replay_log(&mut self, mut log: RecordedLog) -> Result<(), DeskError> {
+        // Reconstruct the pack in race-time order, including mixed absolute
+        // and relative timestamps. Validate the entire log before counting.
+        let start = self.engine()?.started_at;
+        for p in &mut log.passings {
+            if p.transponder.trim().is_empty() || p.time.is_some() == p.offset_ms.is_some() {
+                return Err(DeskError::Message(
+                    "Elke regel vereist een transponder en óf time óf offset_ms.".into(),
+                ));
+            }
+            if let Some(ms) = p.offset_ms.take() {
+                p.time = Some(
+                    start
+                        .and_then(|t| t.checked_add_signed(Duration::try_milliseconds(ms)?))
+                        .ok_or_else(|| {
+                            DeskError::Message(
+                                "Controleer de start en de tijd in de logfile.".into(),
+                            )
+                        })?,
+                );
+            }
+        }
+        log.passings.sort_by_key(|p| p.time);
         for passing in log.passings {
             self.apply_passing(passing, PassingSourceKind::Recorded)
                 .await?;
@@ -534,6 +613,11 @@ impl Desk {
     }
 
     pub async fn record_sprint(&mut self, bibs: Vec<String>) -> Result<(), DeskError> {
+        self.record_sprint_at(self.engine()?.counters().kop, bibs)
+            .await
+    }
+
+    pub async fn record_sprint_at(&mut self, lap: i32, bibs: Vec<String>) -> Result<(), DeskError> {
         let engine = self.engine()?;
         if engine.phase != RacePhase::Started {
             return Err(DeskError::Message(
@@ -563,10 +647,18 @@ impl Desk {
                 )));
             }
         }
-        let order = SprintOrder {
-            lap: engine.counters().kop,
-            bibs,
-        };
+        if lap < 0
+            || lap
+                > engine
+                    .riders
+                    .iter()
+                    .map(|r| r.laps)
+                    .max()
+                    .unwrap_or_default()
+        {
+            return Err(DeskError::Message("Ongeldige premieronde.".into()));
+        }
+        let order = SprintOrder { lap, bibs };
         let note =
             serde_json::to_string(&order).map_err(|err| DeskError::Message(err.to_string()))?;
         self.store
@@ -586,12 +678,7 @@ impl Desk {
     pub async fn premiebel(&mut self) -> Result<(), DeskError> {
         let race_id = self.loaded_race()?;
         self.store
-            .add_race_event(
-                race_id,
-                Utc::now(),
-                "PremieBel",
-                "geen puntentelling in versie 1",
-            )
+            .add_race_event(race_id, Utc::now(), "PremieBel", "Premie aangekondigd")
             .await?;
         Ok(())
     }
@@ -671,6 +758,17 @@ impl Desk {
         };
         let mut next = previous.clone();
         let decision = next.apply_passing(&passing);
+        if decision.ignore_reason.as_deref() == Some(LATE) {
+            let rider = decision
+                .rider_id
+                .expect("late detection belongs to a rider");
+            let corrected = self
+                .store
+                .adjust_laps(previous, rider, Change::Late(&passing, external_id))
+                .await?;
+            *self.engine_mut()? = corrected;
+            return Ok(());
+        }
         let event = (previous.phase != RacePhase::Finished && next.phase == RacePhase::Finished)
             .then_some((passing.time, "Auto finish", "uitslag opgeslagen"));
         if self

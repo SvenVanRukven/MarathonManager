@@ -51,7 +51,19 @@ impl Timing {
         self.connected
     }
     pub fn badge(&self) -> &'static str {
-        if self.connected {
+        if matches!(
+            &self.feed,
+            Some(Feed::Simulator {
+                _server: Some(_),
+                ..
+            })
+        ) {
+            if self.connected {
+                "Simulator 10×"
+            } else {
+                "Starten…"
+            }
+        } else if self.connected {
             "Verbonden"
         } else if self.running() {
             "Verbinden…"
@@ -72,8 +84,11 @@ impl Timing {
     }
 
     fn connect(&mut self, runtime: &Runtime, demo: bool) -> Result<(), String> {
-        let Some(source) = self.endpoint() else {
-            return Err("Vul een host en geldige poort in.".into());
+        let source = if demo {
+            self.simulator = true;
+            DecoderSource::default()
+        } else {
+            self.endpoint().ok_or("Vul een host en geldige poort in.")?
         };
         if source.port == 5403 && !demo {
             return Err(
@@ -337,11 +352,12 @@ impl DeskApp {
             });
             card(right, |ui| {
                 title(ui, icon::PLAY_CIRCLE, "Simulatie & logfile");
-                let demo = self
-                    .view
-                    .riders
-                    .iter()
-                    .any(|r| r.transponder.as_deref() == Some("T001"));
+                let demo = self.view.riders.len() == 5
+                    && self
+                        .view
+                        .riders
+                        .iter()
+                        .all(|r| r.relnr.starts_with("DEMO-"));
                 if ui
                     .add_enabled(demo && ready && free, action("Start oefensimulator · 10×"))
                     .on_disabled_hover_text("Start de oefenwedstrijd met de chips T001–T005.")

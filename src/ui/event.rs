@@ -315,7 +315,11 @@ impl DeskApp {
                                         .event_date
                                         .map(|d| d.format("%d-%m-%Y").to_string())
                                         .unwrap_or_else(|| "Geen datum".into());
-                                    ui.label(hint(format!("{date}   ·   {}", e.venue)));
+                                    ui.label(hint(format!(
+                                        "{date}   ·   {}   ·   {}",
+                                        e.venue,
+                                        e.created_at.with_timezone(&Amsterdam).format("%H:%M %Z")
+                                    )));
                                 });
                             },
                             |ui| {
@@ -345,7 +349,10 @@ impl DeskApp {
                 if ui.add(action("Oefenwedstrijd aanmaken")).clicked() && self.can_switch() {
                     let created = self.run(async |desk| {
                         desk.create_event(NewEvent {
-                            name: "Oefenwedstrijd".into(),
+                            name: format!(
+                                "Oefenwedstrijd · {}",
+                                Utc::now().with_timezone(&Amsterdam).format("%H:%M:%S %Z")
+                            ),
                             venue: "Testbaan".into(),
                             event_date: Some(Utc::now().with_timezone(&Amsterdam).date_naive()),
                             planned_laps: 10,
@@ -460,7 +467,8 @@ impl DeskApp {
             |ui| {
                 if ui
                     .add_enabled(
-                        self.can_switch(),
+                        self.can_switch()
+                            && matches!(self.view.phase.as_str(), "idle" | "finished"),
                         action(format!("{}  Nieuwe wedstrijd", icon::PLUS)),
                     )
                     .clicked()
@@ -488,6 +496,9 @@ impl DeskApp {
                         field(&mut c[1], "Rondelengte (m)", &mut s.length, "400");
                     });
                     ui.checkbox(&mut s.start_at_finish, "Start bij finish");
+                    if !s.start_at_finish {
+                        ui.label(hint("De eerste doorkomst is een startmeting. De volgende telt als ronde één."));
+                    }
                     field(
                         ui,
                         "Minimumtijd tussen doorkomsten (ms)",
@@ -533,6 +544,10 @@ impl DeskApp {
                     "{} ronden van {} meter  ·  één finishlijn",
                     race.planned_laps, race.lap_length_m
                 )));
+                if race.auto_finish {
+                    ui.label(hint(format!("Bij de eerste finish sluiten rijders met minstens {} ronde(n) achterstand. Overige rijders krijgen maximaal {} s zonder doorkomst.",
+                        race.auto_finish_laps_behind, race.auto_finish_max_interval_secs)));
+                }
                 ui.separator();
                 for r in &self.view.races {
                     sides(
@@ -585,6 +600,7 @@ fn rink_graphic(ui: &Ui, rect: egui::Rect, laps: Option<i32>) {
         }
     }
     let (value, detail) = match laps {
+        Some(0) => ("0".into(), "RONDEN TE GAAN"),
         Some(laps) => (laps.to_string(), "RONDEN"),
         None => ("MM".into(), "MARATHON"),
     };

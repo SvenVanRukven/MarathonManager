@@ -43,9 +43,11 @@ enum Dialog {
     Rider,
     Pull,
     Delete(Uuid),
+    Passing { rider: Uuid, id: i64, exclude: bool },
     Finish,
     Sprint,
     Hide,
+    StopPublishing,
 }
 
 struct Notice {
@@ -350,7 +352,14 @@ impl DeskApp {
                                         ui.selectable_value(
                                             &mut event,
                                             Some(e.id),
-                                            format!("{}  ·  {}", e.name, e.venue),
+                                            format!(
+                                                "{}  ·  {}  ·  {}",
+                                                e.name,
+                                                e.venue,
+                                                e.created_at
+                                                    .with_timezone(&Amsterdam)
+                                                    .format("%d-%m %H:%M %Z")
+                                            ),
                                         );
                                     }
                                 });
@@ -475,7 +484,10 @@ impl DeskApp {
                         self.rider_dialog(ui, dialog)
                     }
                     Dialog::Finish | Dialog::Sprint => self.race_dialog(ui, dialog),
-                    Dialog::Hide => self.hide_dialog(ui),
+                    Dialog::Passing { rider, id, exclude } => {
+                        self.passing_dialog(ui, rider, id, exclude)
+                    }
+                    Dialog::Hide | Dialog::StopPublishing => self.publication_dialog(ui, dialog),
                 }
             });
         if output.should_close() {

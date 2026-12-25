@@ -27,6 +27,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS riders_event_transponder
     ON riders (event_id, transponder)
     WHERE transponder IS NOT NULL AND transponder <> '';
 
+-- Keep the original primary chip for existing installations. Enforce
+-- event-wide uniqueness across primary and spare chips in the same index.
+CREATE TABLE IF NOT EXISTS rider_chips (
+    event_id UUID NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    rider_id UUID NOT NULL REFERENCES riders(id) ON DELETE CASCADE,
+    chip TEXT NOT NULL CHECK (btrim(chip) <> ''),
+    ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+    PRIMARY KEY (event_id, chip),
+    UNIQUE (rider_id, ordinal)
+);
+INSERT INTO rider_chips (event_id, rider_id, chip, ordinal)
+    SELECT event_id, id, transponder, 1 FROM riders
+    WHERE btrim(transponder) <> ''
+    ON CONFLICT (rider_id, ordinal) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS races (
     id UUID PRIMARY KEY,
     event_id UUID NOT NULL REFERENCES events(id) ON DELETE CASCADE,

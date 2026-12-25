@@ -13,11 +13,16 @@ use crate::models::{
 };
 use crate::timing::IncomingPassing;
 
+pub(crate) mod laps;
+
 const RACE_COLUMNS: &str = "id, event_id, name, planned_laps, lap_length_m, start_at_finish,
     auto_finish, auto_finish_laps_behind, auto_finish_max_interval_secs, duplicate_window_ms,
     phase, started_at, finished_at, pause_times, next_finish_rank";
 const PASSING_COLUMNS: &str = "id, race_id, rider_id, transponder, passed_at, hits, strength,
     decoder, source, counted, ignore_reason, lap_after";
+const RIDER_COLUMNS: &str = "id, event_id, relnr, bib, name, club, signed_on, competition,
+    coalesce((select string_agg(c.chip, ', ' order by c.ordinal) from rider_chips c
+              where c.rider_id = riders.id), transponder) as transponder";
 
 #[derive(Clone)]
 pub struct Store {
@@ -242,22 +247,18 @@ impl Store {
         &self,
         event_id: Uuid,
     ) -> Result<Vec<String>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT DISTINCT transponder FROM riders WHERE event_id <> $1 AND transponder IS NOT NULL AND transponder <> ''",
+        Ok(
+            sqlx::query_scalar("SELECT DISTINCT chip FROM rider_chips WHERE event_id <> $1")
+                .bind(event_id)
+                .fetch_all(&self.local)
+                .await?,
         )
-        .bind(event_id)
-        .fetch_all(&self.local)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| row.get::<Option<String>, _>("transponder"))
-            .collect())
     }
 
     pub async fn list_riders(&self, event_id: Uuid) -> Result<Vec<RiderRecord>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT id, event_id, relnr, bib, name, club, transponder, signed_on, competition FROM riders WHERE event_id = $1 ORDER BY bib",
-        )
+        let rows = sqlx::query(&format!(
+            "SELECT {RIDER_COLUMNS} FROM riders WHERE event_id = $1 ORDER BY bib"
+        ))
         .bind(event_id)
         .fetch_all(&self.local)
         .await?;
@@ -271,7 +272,8 @@ impl Store {
     ) -> Result<RiderRecord, StoreError> {
         validate_rider(&input.relnr, &input.bib, &input.name)?;
         let id = Uuid::new_v4();
-        let transponder = normalize_chip(input.transponder.as_deref());
+        let chips = chip_list(input.transponder.as_deref());
+        let mut tx = self.local.begin().await?;
         sqlx::query(
             "INSERT INTO riders (id, event_id, relnr, bib, name, club, transponder, signed_on, competition) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         )
@@ -281,33 +283,49 @@ impl Store {
         .bind(input.bib.trim())
         .bind(input.name.trim())
         .bind(input.club.trim())
-        .bind(transponder.as_deref())
+        .bind(chips.first())
         .bind(input.signed_on)
         .bind(input.competition)
-        .execute(&self.local)
+        .execute(&mut *tx)
         .await
         .map_err(map_unique)?;
+        Self::assign_chips(&mut tx, event_id, id, &chips).await?;
+        tx.commit().await?;
         self.get_rider(id).await
     }
 
+    async fn assign_chips(
+        conn: &mut PgConnection,
+        event: Uuid,
+        rider: Uuid,
+        chips: &[String],
+    ) -> Result<(), StoreError> {
+        sqlx::query("DELETE FROM rider_chips WHERE rider_id = $1")
+            .bind(rider)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("INSERT INTO rider_chips(event_id, rider_id, chip, ordinal)
+                     SELECT $1, $2, chip, ordinal FROM unnest($3::text[]) WITH ORDINALITY AS c(chip,ordinal)")
+            .bind(event).bind(rider).bind(chips)
+            .execute(conn).await.map_err(map_unique)?;
+        Ok(())
+    }
+
     pub async fn get_rider(&self, id: Uuid) -> Result<RiderRecord, StoreError> {
-        let row = sqlx::query(
-            "SELECT id, event_id, relnr, bib, name, club, transponder, signed_on, competition FROM riders WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.local)
-        .await?
-        .ok_or_else(|| StoreError::Message("Rijder niet gevonden".into()))?;
+        let row = sqlx::query(&format!("SELECT {RIDER_COLUMNS} FROM riders WHERE id = $1"))
+            .bind(id)
+            .fetch_optional(&self.local)
+            .await?
+            .ok_or_else(|| StoreError::Message("Rijder niet gevonden".into()))?;
         Ok(rider_from_row(row))
     }
 
     // The roster is shared by races. Lock the rider before checking references
     // so a concurrent finish cannot lose its results through ON DELETE CASCADE.
     async fn editable_rider(conn: &mut PgConnection, id: Uuid) -> Result<RiderRecord, StoreError> {
-        let row = sqlx::query(
-            "SELECT id, event_id, relnr, bib, name, club, transponder, signed_on, competition
-             FROM riders WHERE id = $1 FOR UPDATE",
-        )
+        let row = sqlx::query(&format!(
+            "SELECT {RIDER_COLUMNS} FROM riders WHERE id = $1 FOR UPDATE"
+        ))
         .bind(id)
         .fetch_optional(&mut *conn)
         .await?
@@ -338,30 +356,30 @@ impl Store {
         let bib = patch.bib.as_deref().unwrap_or(&current.bib).trim();
         let name = patch.name.as_deref().unwrap_or(&current.name).trim();
         validate_rider(relnr, bib, name)?;
-        let transponder = normalize_chip(
+        let chips = chip_list(
             patch
                 .transponder
                 .as_deref()
                 .or(current.transponder.as_deref()),
         );
-        let row = sqlx::query(
+        sqlx::query(
             "UPDATE riders SET relnr = $2, bib = $3, name = $4, club = $5, transponder = $6,
-             signed_on = $7, competition = $8 WHERE id = $1
-             RETURNING id, event_id, relnr, bib, name, club, transponder, signed_on, competition",
+             signed_on = $7, competition = $8 WHERE id = $1",
         )
         .bind(id)
         .bind(relnr)
         .bind(bib)
         .bind(name)
         .bind(patch.club.as_deref().unwrap_or(&current.club).trim())
-        .bind(transponder)
+        .bind(chips.first())
         .bind(patch.signed_on.unwrap_or(current.signed_on))
         .bind(patch.competition.unwrap_or(current.competition))
-        .fetch_one(&mut *tx)
+        .execute(&mut *tx)
         .await
         .map_err(map_unique)?;
+        Self::assign_chips(&mut tx, current.event_id, id, &chips).await?;
         tx.commit().await?;
-        Ok(rider_from_row(row))
+        self.get_rider(id).await
     }
 
     pub async fn delete_rider(&self, id: Uuid) -> Result<(), StoreError> {
@@ -936,11 +954,14 @@ fn validate_rider(relnr: &str, bib: &str, name: &str) -> Result<(), StoreError> 
     Ok(())
 }
 
-fn normalize_chip(value: Option<&str>) -> Option<String> {
+fn chip_list(value: Option<&str>) -> Vec<String> {
     value
+        .unwrap_or_default()
+        .split(',')
         .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(ToString::to_string)
+        .filter(|chip| !chip.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn map_unique(err: sqlx::Error) -> StoreError {

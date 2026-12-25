@@ -381,7 +381,7 @@ impl DeskApp {
             field(ui, "Naam", &mut f.name, "Voor- en achternaam");
             field(ui, "Club", &mut f.club, "Vereniging");
         }
-        field(ui, "Transponder", &mut f.chip, "Chipnummer");
+        field(ui, "Transponders", &mut f.chip, "Bijv. T001, T101");
         if !pull {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut f.signed, "Getekend");
