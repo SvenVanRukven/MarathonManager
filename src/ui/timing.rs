@@ -176,7 +176,8 @@ impl Timing {
         (!host.is_empty()).then_some(DecoderSource { host, port })
     }
 
-    fn connect(&mut self, runtime: &Runtime, demo: bool) -> Result<(), String> {
+    fn connect(&mut self, runtime: &Runtime, scenario: Option<Scenario>) -> Result<(), String> {
+        let demo = scenario.is_some();
         if demo {
             self.mode = Mode::Simulator;
             self.port = DecoderConfig::default().port.to_string();
@@ -212,7 +213,7 @@ impl Timing {
                 if source.port == 5403 {
                     return Err(crate::timing::DecoderConnectError::ProbeOnly.to_string());
                 }
-                Self::simulator(runtime, source, demo)?
+                Self::simulator(runtime, source, scenario)?
             }
             Mode::JsonLines => Feed::Bridge(
                 endpoint()?
@@ -230,11 +231,15 @@ impl Timing {
         Ok(())
     }
 
-    fn simulator(runtime: &Runtime, source: DecoderSource, demo: bool) -> Result<Feed, String> {
-        let server = if demo {
+    fn simulator(
+        runtime: &Runtime,
+        source: DecoderSource,
+        scenario: Option<Scenario>,
+    ) -> Result<Feed, String> {
+        let server = if let Some(scenario) = scenario {
             let sim = SimDecoder {
                 speed: 10.,
-                scenario: Some(Scenario::demo()),
+                scenario: Some(scenario),
                 ..Default::default()
             };
             Some(runtime.block_on(sim.start()).map_err(|e| e.to_string())?)
@@ -260,6 +265,35 @@ impl Timing {
 }
 
 impl DeskApp {
+    fn roster_scenario(&self) -> Result<Scenario, String> {
+        let laps = self
+            .view
+            .race
+            .as_ref()
+            .map(|race| race.planned_laps)
+            .filter(|laps| *laps > 0)
+            .ok_or("Laad eerst een wedstrijd met een aantal ronden.")? as u32;
+        let chips: Vec<String> = self
+            .view
+            .riders
+            .iter()
+            .filter(|rider| rider.signed_on && rider.competition)
+            .filter_map(|rider| {
+                rider.transponder.as_deref().and_then(|value| {
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .find(|chip| !chip.is_empty())
+                        .map(str::to_owned)
+                })
+            })
+            .collect();
+        if chips.is_empty() {
+            return Err("Geen transponders op de startlijst.".into());
+        }
+        Ok(Scenario::from_chips(laps, chips))
+    }
+
     pub(super) fn drain_timing(&mut self) {
         if let Some(probe) = &mut self.timing.probe {
             match probe.try_recv() {
@@ -485,7 +519,7 @@ impl DeskApp {
                             .add_enabled(can_connect && idle, action("Verbinden"))
                             .clicked()
                         {
-                            if let Err(e) = self.timing.connect(&self.runtime, false) {
+                            if let Err(e) = self.timing.connect(&self.runtime, None) {
                                 self.error(e);
                             }
                         }
@@ -534,19 +568,30 @@ impl DeskApp {
             });
             card(right, |ui| {
                 title(ui, icon::PLAY_CIRCLE, "Simulatie & logfile");
-                let demo = self.view.riders.len() == 5
-                    && self
-                        .view
-                        .riders
-                        .iter()
-                        .all(|r| r.relnr.starts_with("DEMO-"));
+                let has_chips = self.view.riders.iter().any(|rider| {
+                    rider.signed_on
+                        && rider.competition
+                        && rider.transponder.as_deref().is_some_and(|value| {
+                            value.split(',').any(|chip| !chip.trim().is_empty())
+                        })
+                });
                 if ui
-                    .add_enabled(demo && ready && free, action("Start oefensimulator · 10×"))
-                    .on_disabled_hover_text("Start de oefenwedstrijd met de chips T001–T005.")
+                    .add_enabled(
+                        has_chips && ready && free,
+                        action("Start simulator · 10×"),
+                    )
+                    .on_disabled_hover_text(
+                        "Start de wedstrijd. De simulator gebruikt de transponders van de startlijst.",
+                    )
                     .clicked()
                 {
-                    if let Err(e) = self.timing.connect(&self.runtime, true) {
-                        self.error(e);
+                    match self.roster_scenario() {
+                        Ok(scenario) => {
+                            if let Err(e) = self.timing.connect(&self.runtime, Some(scenario)) {
+                                self.error(e);
+                            }
+                        }
+                        Err(e) => self.error(e),
                     }
                 }
                 ui.label(hint(

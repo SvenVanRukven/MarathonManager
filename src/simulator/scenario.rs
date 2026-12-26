@@ -76,6 +76,20 @@ impl Scenario {
             .rider(RiderSpec::new("T005", 31_000).jitter(400).miss(3))
     }
 
+    /// One first chip per rider. Vantage labels such as `AB-12345` and `AB-123456` are kept as stored.
+    pub fn from_chips(laps: u32, chips: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        let mut scenario = Self::new(42, laps);
+        for (index, chip) in chips.into_iter().enumerate() {
+            let chip = chip.as_ref().trim();
+            if chip.is_empty() {
+                continue;
+            }
+            scenario =
+                scenario.rider(RiderSpec::new(chip, 30_000 + (index as u64 % 8) * 100).jitter(300));
+        }
+        scenario
+    }
+
     /// Deterministic, in race-time order. The first crossing ends lap one.
     pub fn generate(&self) -> Vec<Passing> {
         let mut state = self.seed.wrapping_add(0x9E37_79B9);

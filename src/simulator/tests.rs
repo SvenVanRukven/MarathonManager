@@ -84,6 +84,12 @@ fn scenario_is_deterministic_sorted_and_uses_race_time() {
         .rider(RiderSpec::new("T", 30_000).offset(100).miss(2))
         .generate();
     assert_eq!((laps[0].time_ms, laps[1].time_ms), (30_100, 90_100));
+    let vantage = Scenario::from_chips(2, ["AB-12345", "AB-123456", "fr-46086"]).generate();
+    assert_eq!(vantage.len(), 6);
+    assert!(vantage.iter().any(|p| p.transponder == "AB-12345"));
+    assert!(vantage.iter().any(|p| p.transponder == "AB-123456"));
+    assert!(vantage.iter().any(|p| p.transponder == "fr-46086"));
+    assert!(Passing::parse("PASSING;1;AB-123456;30000;20;90;SIM1").is_some());
 }
 
 #[tokio::test]
