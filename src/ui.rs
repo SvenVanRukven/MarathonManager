@@ -48,6 +48,7 @@ enum Dialog {
     Practice,
     Rider,
     Pull,
+    Vantage,
     Delete(Uuid),
     Passing { rider: Uuid, id: i64, exclude: bool },
     Finish,
@@ -500,7 +501,11 @@ impl DeskApp {
             .frame(Frame::new().corner_radius(14).fill(WHITE).inner_margin(24))
             .backdrop_color(Color32::from_black_alpha(120))
             .show(ctx, |ui| {
-                ui.set_width(450.);
+                ui.set_width(if dialog == Dialog::Vantage {
+                    560.
+                } else {
+                    450.
+                });
                 if self.notice.as_ref().is_some_and(|n| n.error) {
                     self.banner(ui);
                 }
@@ -511,6 +516,7 @@ impl DeskApp {
                     Dialog::Rider | Dialog::Pull | Dialog::Delete(_) => {
                         self.rider_dialog(ui, dialog)
                     }
+                    Dialog::Vantage => self.vantage_dialog(ui),
                     Dialog::Finish | Dialog::Sprint => self.race_dialog(ui, dialog),
                     Dialog::Passing { rider, id, exclude } => {
                         self.passing_dialog(ui, rider, id, exclude)

@@ -11,6 +11,12 @@ pub(super) struct Roster {
     archive_search: String,
     archive_loaded: bool,
     archive_results: bool,
+    vantage_user: String,
+    vantage_password: String,
+    vantage_search: String,
+    vantage_competitions: Vec<crate::vantage::Competition>,
+    vantage_choice: Option<String>,
+    vantage_connected: bool,
 }
 
 impl Roster {
@@ -92,6 +98,17 @@ impl DeskApp {
                 }
                 if ui.add_enabled(editable, secondary("Uit archief")).clicked() {
                     self.new_rider(Dialog::Pull, "");
+                }
+                if ui.add_enabled(editable, secondary("Uit Vantage")).clicked() {
+                    if self.roster.vantage_user.is_empty() {
+                        self.roster.vantage_user =
+                            std::env::var("VANTAGE_USERNAME").unwrap_or_default();
+                    }
+                    if self.roster.vantage_password.is_empty() {
+                        self.roster.vantage_password =
+                            std::env::var("VANTAGE_PASSWORD").unwrap_or_default();
+                    }
+                    self.open(Dialog::Vantage);
                 }
                 self.export_buttons(ui, crate::export::Report::Participants);
             },
@@ -331,6 +348,165 @@ impl DeskApp {
                         },
                     );
                 }
+            }
+        });
+    }
+
+    pub(super) fn vantage_dialog(&mut self, ui: &mut Ui) {
+        ui.label(bold("Uit Vantage", 22.));
+        ui.label(hint(
+            "Meld aan bij Vantage Manager en kies de wedstrijd. Alleen bevestigde rijders komen op de startlijst.",
+        ));
+        field(
+            ui,
+            "E-mailadres",
+            &mut self.roster.vantage_user,
+            "naam@example.nl",
+        );
+        ui.label(bold("Wachtwoord", 13.).color(LABEL));
+        ui.add(
+            egui::TextEdit::singleline(&mut self.roster.vantage_password)
+                .password(true)
+                .margin(Margin::symmetric(10, 9))
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(8.);
+        if ui.add(secondary("Wedstrijden laden")).clicked() {
+            let user = self.roster.vantage_user.clone();
+            let password = self.roster.vantage_password.clone();
+            let loaded = self.runtime.block_on(async {
+                let session =
+                    crate::vantage::Session::login(&crate::vantage::base_url(), &user, &password)
+                        .await?;
+                session.competitions().await
+            });
+            match loaded {
+                Ok(competitions) => {
+                    self.roster.vantage_competitions = competitions;
+                    self.roster.vantage_choice = None;
+                    self.roster.vantage_connected = true;
+                    self.notice = None;
+                }
+                Err(error) => self.error(error),
+            }
+        }
+        if self.roster.vantage_connected {
+            ui.add_space(8.);
+            field(
+                ui,
+                "Zoeken",
+                &mut self.roster.vantage_search,
+                "Naam of ijsbaan",
+            );
+            let term = self.roster.vantage_search.to_lowercase();
+            let rows: Vec<_> = self
+                .roster
+                .vantage_competitions
+                .iter()
+                .filter(|competition| {
+                    term.is_empty()
+                        || competition.name.to_lowercase().contains(&term)
+                        || competition.venue.to_lowercase().contains(&term)
+                })
+                .take(40)
+                .cloned()
+                .collect();
+            egui::ScrollArea::vertical()
+                .max_height(240.)
+                .show(ui, |ui| {
+                    if rows.is_empty() {
+                        ui.label(hint("Geen marathonwedstrijden gevonden."));
+                    }
+                    for competition in rows {
+                        let selected =
+                            self.roster.vantage_choice.as_deref() == Some(&competition.id);
+                        let when = competition
+                            .starts
+                            .map(|starts| {
+                                starts
+                                    .with_timezone(&Amsterdam)
+                                    .format("%d-%m-%Y %H:%M")
+                                    .to_string()
+                            })
+                            .unwrap_or_default();
+                        let label = if competition.venue.is_empty() {
+                            format!("{}  ·  {}", competition.name, when)
+                        } else {
+                            format!(
+                                "{}  ·  {}  ·  {}",
+                                competition.name, competition.venue, when
+                            )
+                        };
+                        if ui.selectable_label(selected, label).clicked() {
+                            self.roster.vantage_choice = Some(competition.id);
+                        }
+                    }
+                });
+        }
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            let can_import = self.roster.vantage_connected && self.roster.vantage_choice.is_some();
+            if ui
+                .add_enabled(can_import, action("Startlijst inlezen"))
+                .clicked()
+            {
+                let user = self.roster.vantage_user.clone();
+                let password = self.roster.vantage_password.clone();
+                let competition = self.roster.vantage_choice.clone().unwrap_or_default();
+                let fetched = self.runtime.block_on(async {
+                    let session = crate::vantage::Session::login(
+                        &crate::vantage::base_url(),
+                        &user,
+                        &password,
+                    )
+                    .await
+                    .map_err(|error| DeskError::Message(error.to_string()))?;
+                    session
+                        .confirmed_riders(&competition)
+                        .await
+                        .map_err(|error| DeskError::Message(error.to_string()))
+                });
+                match fetched {
+                    Ok(riders) if riders.is_empty() => {
+                        self.error("Deze wedstrijd heeft geen bevestigde rijders.");
+                    }
+                    Ok(riders) => {
+                        let input = riders
+                            .into_iter()
+                            .map(|rider| NewRider {
+                                relnr: rider.relnr,
+                                bib: rider.bib,
+                                name: rider.name,
+                                club: rider.club,
+                                transponder: rider.transponder,
+                                signed_on: true,
+                                competition: true,
+                            })
+                            .collect();
+                        let mut report = None;
+                        let saved = self.run(async |desk| {
+                            report = Some(desk.import_riders(input).await?);
+                            Ok(())
+                        });
+                        if saved {
+                            let (added, skipped) = report.unwrap_or((0, 0));
+                            self.dialog = None;
+                            self.roster.vantage_password.clear();
+                            self.ok(if skipped == 0 {
+                                format!("Vantage: {added} rijders ingelezen.")
+                            } else {
+                                format!(
+                                    "Vantage: {added} rijders ingelezen, {skipped} overgeslagen omdat relatienummer, beennummer of transponder al in gebruik is."
+                                )
+                            });
+                        }
+                    }
+                    Err(error) => self.error(error),
+                }
+            }
+            if ui.add(secondary("Annuleren")).clicked() {
+                self.roster.vantage_password.clear();
+                ui.close();
             }
         });
     }

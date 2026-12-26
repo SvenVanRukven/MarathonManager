@@ -400,6 +400,59 @@ impl Desk {
         self.reload_riders().await
     }
 
+    /// Add confirmed Vantage riders. Existing relation numbers, bibs and chips stay unchanged.
+    pub async fn import_riders(
+        &mut self,
+        riders: Vec<NewRider>,
+    ) -> Result<(usize, usize), DeskError> {
+        let event_id = self.loaded_event()?;
+        self.ensure_riders_editable()?;
+        let existing = self.store.list_riders(event_id).await?;
+        let mut relnrs: HashSet<String> =
+            existing.iter().map(|rider| rider.relnr.clone()).collect();
+        let mut bibs: HashSet<String> = existing.iter().map(|rider| rider.bib.clone()).collect();
+        let mut chips: HashSet<String> = existing
+            .iter()
+            .flat_map(|rider| {
+                rider
+                    .transponder
+                    .as_deref()
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|chip| !chip.is_empty())
+                    .map(str::to_owned)
+            })
+            .collect();
+        let mut added = 0;
+        let mut skipped = 0;
+        for rider in riders {
+            let rider_chips: Vec<String> = rider
+                .transponder
+                .as_deref()
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|chip| !chip.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if relnrs.contains(rider.relnr.trim())
+                || bibs.contains(rider.bib.trim())
+                || rider_chips.iter().any(|chip| chips.contains(chip))
+            {
+                skipped += 1;
+                continue;
+            }
+            self.store.add_rider(event_id, &rider).await?;
+            relnrs.insert(rider.relnr.trim().to_owned());
+            bibs.insert(rider.bib.trim().to_owned());
+            chips.extend(rider_chips);
+            added += 1;
+        }
+        self.reload_riders().await?;
+        Ok((added, skipped))
+    }
+
     pub async fn update_rider(&mut self, id: Uuid, patch: RiderPatch) -> Result<(), DeskError> {
         self.ensure_editable_member(id)?;
         self.store.update_rider(id, &patch).await?;

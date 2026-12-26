@@ -583,3 +583,35 @@ async fn ordinary_passing_writes_only_changed_riders_and_view_keeps_old_unknowns
     assert_eq!(desk.store.list_passings(race.id).await?.len(), 203);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable pg_virtualenv cluster"]
+async fn vantage_import_adds_new_riders_and_skips_existing_numbers() -> Result<()> {
+    let mut desk = desk(10, 1).await?;
+    let (added, skipped) = desk
+        .import_riders(vec![
+            rider(1),
+            NewRider {
+                relnr: "12345678".into(),
+                bib: "12".into(),
+                name: "Anna de Vries".into(),
+                club: "IJC Test".into(),
+                transponder: Some("AB-10001, AB-10002".into()),
+                signed_on: true,
+                competition: true,
+            },
+        ])
+        .await?;
+    assert_eq!((added, skipped), (1, 1));
+    let view = desk.view().await?;
+    assert_eq!(view.riders.len(), 2);
+    let imported = view
+        .riders
+        .iter()
+        .find(|rider| rider.relnr == "12345678")
+        .unwrap();
+    assert_eq!(imported.bib, "12");
+    assert_eq!(imported.name, "Anna de Vries");
+    assert_eq!(imported.transponder.as_deref(), Some("AB-10001, AB-10002"));
+    Ok(())
+}
