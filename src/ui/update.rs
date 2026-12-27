@@ -40,7 +40,7 @@ impl Default for UpdateControls {
 
 impl UpdateControls {
     pub fn start_startup_check(&mut self) {
-        if update::packaged_install().is_some() {
+        if update::can_self_update() {
             self.begin_check(true);
         }
     }
@@ -217,9 +217,9 @@ impl DeskApp {
         } else if update::flatpak_install() {
             ui.add_space(6.);
             ui.label(hint(
-                "Installeer het nieuwe Flatpak-bestand van de GitHub-release om bij te werken.",
+                "De Flatpak wordt gedownload, gecontroleerd en geïnstalleerd. Daarna start de desk opnieuw.",
             ));
-        } else if update::packaged_install().is_none() {
+        } else if !update::can_self_update() {
             ui.add_space(6.);
             ui.label(hint(
                 "Deze start komt uit de broncode. Werk bij met git, niet met de GitHub-release.",
@@ -230,7 +230,7 @@ impl DeskApp {
             let can_install = matches!(self.updates.phase, UpdatePhase::Available(_))
                 && self.view.phase != "started"
                 && !self.timing.running()
-                && update::packaged_install().is_some();
+                && update::can_self_update();
             if ui
                 .add_enabled(can_install, action("Bijwerken en herstarten"))
                 .clicked()

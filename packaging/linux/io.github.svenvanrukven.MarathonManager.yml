@@ -12,6 +12,7 @@ finish-args:
   - --device=dri
   - --device=all
   - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.Flatpak
 modules:
   - name: postgresql
     buildsystem: simple

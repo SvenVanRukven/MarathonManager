@@ -1,8 +1,8 @@
 //! Check GitHub Releases and replace a packaged install.
 //!
-//! The repository is private, so an anonymous release lookup returns 404.
-//! The desk tries the public API first, then a token from the environment,
-//! the local config file, or `gh auth token` when the GitHub CLI is signed in.
+//! The desk tries the public API first. If GitHub refuses that lookup, it
+//! retries with a token from the environment, the local config file, or
+//! `gh auth token` when the GitHub CLI is signed in.
 
 use std::env;
 use std::fs::{self, File};
@@ -61,16 +61,16 @@ pub fn flatpak_install() -> bool {
     env::var_os("FLATPAK_ID").is_some()
 }
 
+pub fn can_self_update() -> bool {
+    packaged_install().is_some() || flatpak_install()
+}
+
 fn packaged_dir(dir: &Path) -> bool {
     dir.join("README.md").is_file() && !dir.join("Cargo.toml").is_file()
 }
 
 fn update_unavailable_message() -> String {
-    if flatpak_install() {
-        "Deze Flatpak wordt bijgewerkt door het nieuwe Flatpak-bestand van de GitHub-release te installeren.".into()
-    } else {
-        "Deze start komt uit de broncode. Werk bij met git, niet met de GitHub-release.".into()
-    }
+    "Deze start komt uit de broncode. Werk bij met git, niet met de GitHub-release.".into()
 }
 
 pub fn token_path() -> Option<PathBuf> {
@@ -142,11 +142,11 @@ async fn check_for_update_at(api: &Url) -> Result<Option<AvailableUpdate>, Updat
 }
 
 pub async fn stage_update(update: &AvailableUpdate) -> Result<PathBuf, UpdateError> {
-    let install = packaged_install().ok_or_else(|| {
-        UpdateError::Message(
-            update_unavailable_message(),
-        )
-    })?;
+    if flatpak_install() {
+        return stage_flatpak(update).await;
+    }
+    let install =
+        packaged_install().ok_or_else(|| UpdateError::Message(update_unavailable_message()))?;
     let client = client()?;
     let sums = download(&client, &update.checksum_url, 64 * 1024).await?;
     let expected = checksum_for(&sums, &update.asset_name).ok_or_else(|| {
@@ -188,12 +188,105 @@ pub async fn stage_update(update: &AvailableUpdate) -> Result<PathBuf, UpdateErr
     Ok(payload)
 }
 
-pub fn launch_replacement(payload: &Path) -> Result<(), UpdateError> {
-    let install = packaged_install().ok_or_else(|| {
-        UpdateError::Message(
-            update_unavailable_message(),
-        )
+async fn stage_flatpak(update: &AvailableUpdate) -> Result<PathBuf, UpdateError> {
+    let client = client()?;
+    let sums = download(&client, &update.checksum_url, 64 * 1024).await?;
+    let expected = checksum_for(&sums, &update.asset_name).ok_or_else(|| {
+        UpdateError::Message(format!("SHA256SUMS noemt {} niet.", update.asset_name))
     })?;
+    if update.asset_size == 0 || update.asset_size > MAX_DOWNLOAD {
+        return Err(UpdateError::Message(
+            "Het updatepakket heeft een ongeldige grootte.".into(),
+        ));
+    }
+    let bytes = download(&client, &update.asset_url, update.asset_size).await?;
+    if sha256_hex(&bytes) != expected {
+        return Err(UpdateError::Message(
+            "De download komt niet overeen met de checksum van de release.".into(),
+        ));
+    }
+    let dir = flatpak_update_dir()?;
+    fs::create_dir_all(&dir)?;
+    let bundle = dir.join(&update.asset_name);
+    fs::write(&bundle, bytes)?;
+    Ok(bundle)
+}
+
+fn flatpak_update_dir() -> Result<PathBuf, UpdateError> {
+    let cache = env::var_os("XDG_CACHE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .ok_or_else(|| UpdateError::Message("Geen cachemap voor de Flatpak-update.".into()))?;
+    Ok(cache.join("marathon-manager"))
+}
+
+fn install_flatpak(bundle: &Path) -> Result<(), UpdateError> {
+    let app =
+        env::var("FLATPAK_ID").unwrap_or_else(|_| "io.github.svenvanrukven.MarathonManager".into());
+    let user =
+        host_flatpak(["info", "--user", &app]).is_ok() || host_flatpak(["info", &app]).is_err();
+    let bundle = bundle.to_str().ok_or_else(|| {
+        UpdateError::Message("Het Flatpak-bestand heeft een ongeldig pad.".into())
+    })?;
+    let mut args = vec!["install", "--bundle", "--noninteractive", "-y"];
+    if user {
+        args.insert(1, "--user");
+    }
+    args.push(bundle);
+    host_flatpak(args).map_err(|error| {
+        UpdateError::Message(format!("De Flatpak kon niet worden geïnstalleerd: {error}"))
+    })?;
+    host_spawn_app(&app)?;
+    Ok(())
+}
+
+fn host_flatpak<I, S>(args: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut command = Command::new("flatpak-spawn");
+    command.arg("--host").arg("flatpak");
+    for arg in args {
+        command.arg(arg.as_ref());
+    }
+    let output = command
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = detail.trim();
+        Err(if detail.is_empty() {
+            "flatpak gaf geen uitleg.".into()
+        } else {
+            detail.to_string()
+        })
+    }
+}
+
+fn host_spawn_app(app: &str) -> Result<(), UpdateError> {
+    Command::new("flatpak-spawn")
+        .args(["--host", "flatpak", "run", app])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            UpdateError::Message(format!("De bijgewerkte Flatpak kon niet starten: {error}"))
+        })?;
+    Ok(())
+}
+
+pub fn launch_replacement(payload: &Path) -> Result<(), UpdateError> {
+    if flatpak_install() {
+        return install_flatpak(payload);
+    }
+    let install =
+        packaged_install().ok_or_else(|| UpdateError::Message(update_unavailable_message()))?;
     let helper = payload.join(binary_name());
     Command::new(&helper)
         .args([
@@ -363,7 +456,11 @@ fn asset_name(version: &str) -> String {
     } else {
         "linux-x64"
     };
-    format!("marathon-manager-{version}-{platform}.zip")
+    if flatpak_install() {
+        format!("marathon-manager-{version}-linux-x64.flatpak")
+    } else {
+        format!("marathon-manager-{version}-{platform}.zip")
+    }
 }
 
 pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
@@ -602,7 +699,7 @@ fn private_repo_message() -> String {
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "de MarathonManager-configuratiemap".into());
     format!(
-        "GitHub geeft de release niet vrij. De repository is privé. Zet een token met alleen leesrecht in {path}, of meld je aan met gh."
+        "GitHub geeft de release niet vrij. Zet een token met alleen leesrecht in {path}, of meld je aan met gh."
     )
 }
 

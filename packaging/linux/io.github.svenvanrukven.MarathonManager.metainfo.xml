@@ -9,4 +9,7 @@
     <p>MarathonManager is the local race desk. This Flatpak includes PostgreSQL and prepares the local databases on first start.</p>
   </description>
   <launchable type="desktop-id">io.github.svenvanrukven.MarathonManager.desktop</launchable>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
 </component>
