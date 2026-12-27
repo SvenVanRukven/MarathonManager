@@ -1,9 +1,11 @@
-//! Receive-only timing inputs. The desk consumes timestamped detections, never
-//! native decoder packets. The optional X2 SDK runs in a separate process.
+//! Timing inputs. The desk consumes timestamped detections. P3 is read directly;
+//! the optional X2 SDK still runs in a separate process.
 mod ammc;
+mod p3;
 mod ubidium_feed;
 mod x2;
 
+pub use p3::{P3SerialSource, P3Source};
 pub use ubidium_feed::UbidiumSource;
 pub use x2::X2Source;
 
@@ -89,7 +91,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_LINE_BYTES: usize = 4096; // Excluding the terminating LF.
 const FEED_CAPACITY: usize = 128;
 
-/// Receive-only TCP connection to a JSON Lines bridge, not a native decoder port.
+/// Receive-only TCP connection to a JSON Lines bridge, not a native P3 decoder port.
 #[derive(Debug, Clone)]
 pub struct DecoderSource {
     pub host: String,
@@ -210,9 +212,7 @@ pub enum DecoderConnectError {
     InvalidHost,
     #[error("Vul een poortnummer van 1 tot en met 65535 in")]
     InvalidPort,
-    #[error(
-        "Poort 5403 is alleen voor de bereikbaarheidstest. Kies de poort van de uitvoerbridge"
-    )]
+    #[error("Poort 5403 is de P3-decoderpoort. Kies AMB · P3, of de poort van de uitvoerbridge")]
     ProbeOnly,
 }
 
@@ -385,6 +385,7 @@ impl Default for TimingStatus {
                 "Opgenomen logfile (JSON met transponder en tijd of offset_ms)".to_string(),
                 decoder.describe(),
                 "AMB via AMM Converter (WebSocket)".into(),
+                "AMB/MYLAPS P3 via TCP of serieel".into(),
                 "MYLAPS X2 via SDK-lezer".into(),
                 "RACE RESULT Ubidium (gRPC/TLS)".into(),
             ],

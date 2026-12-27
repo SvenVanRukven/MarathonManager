@@ -5,7 +5,18 @@ De desk telt ronden op **één finishlus**. Kies bij **Tijdwaarneming** één br
 1. Laad het evenement, controleer de transponders bij **Deelnemers** en zet de desk op **Actief**.
 2. Kies **Wedstrijd → Begin · Verwerken**. Verbind de hardware nu al, vóór **Start**. De simulator gebruikt juist tijden vanaf **Start**.
 3. Controleer de **tijd en tijdzone** van pc, decoder en server. Kies een echte finishlus, nooit een tussenpunt. Laat een bekende chip passeren en controleer **Laatste doorkomsten**. Vóór de start en tijdens een pauze telt de desk geen ronden.
-4. Druk op **Start**. Controleer dat één passage precies één geldige meting oplevert. Bij een verbroken verbinding: controleer de bron, verbind opnieuw en vergelijk met de registratie van de tijdwaarnemer. **Alle passings ophalen** werkt voor de simulator, Ubidium en X2. AMM Converter en de JSONL-bridge sturen alleen wat het andere programma doorgeeft. Corrigeer ontbrekende ronden pas na controle.
+4. Druk op **Start**. Controleer dat één passage precies één geldige meting oplevert. Bij een verbroken verbinding: controleer de bron, verbind opnieuw en vergelijk met de registratie van de tijdwaarnemer. **Alle passings ophalen** werkt voor de simulator, P3, Ubidium en X2. AMM Converter en de JSONL-bridge sturen alleen wat het andere programma doorgeeft. Corrigeer ontbrekende ronden pas na controle.
+
+## AMB / MYLAPS P3 rechtstreeks
+
+Kies **AMB · P3** voor een decoder die het P3-protocol spreekt: AMBrc, RC4, DR5, AMBmx3, TranX3, ChipX/ProChip over LAN en BIB. De decoder luistert standaard op TCP-poort `5403` en laat maximaal vier verbindingen tegelijk toe. Er is geen AMM Converter en geen MYLAPS SDK nodig.
+
+- Vul het IP-adres van de decoder in en poort `5403`. Klik op **Verbinden**. Gebruik alleen een vertrouwd timingnetwerk. Deel de poort niet via internet.
+- Dezelfde P3-berichten komen ook binnen via **P3 serieel**, een seriële kabel of USB-adapter. Standaard 9600 baud, 8 databits, geen pariteit, 1 stopbit, geen handshake. Kies een andere poort dan het scorebord of rondebord.
+- De desk leest PASSING-records met passingnummer, transponder of transpondercode, hits, sterkte en decodernummer. Gebruik dezelfde chipnotatie bij **Deelnemers**. Een bericht mag maximaal 4096 bytes zijn.
+- Heeft het record een UTC-tijd, dan gebruikt de desk die. Anders gebruikt de desk de RTC-tijd. Staat de decoderklok op UTC, vink **Decoderklok staat op UTC** aan. Anders leest de desk de RTC als Amsterdamse tijd, dezelfde regel als AMM Converter zonder UTC-synchronisatie. Controleer één bekende passage in **Laatste doorkomsten**.
+- De desk stuurt elke seconde een PING. **Alle passings ophalen** vraagt de decoder om opgeslagen passings opnieuw te sturen. De desk telt alleen doorkomsten vanaf Start en slaat een al ontvangen passingnummer over. Hoeveel de decoder bewaart, hangt van het apparaat af.
+- Deze ingang is gebouwd op de openbaar beschreven P3-records. Controleer de echte decoder, de klok en een proefpassage op de baan voordat je hem inzet. X2, MYLAPS-cloud, USB-ProChip en ProChip Smart in TCP-servermodus horen hier niet bij.
 
 ## AMB / ProChip via AMM Converter
 
@@ -14,7 +25,7 @@ Gebruik een door [AMM Converter ondersteunde decoder](https://www.ammconverter.e
 - Kies **AMB · AMMC**. Vul het adres van de **converter** in (op dezelfde pc: `127.0.0.1`) en de gekozen WebSocket-poort, standaard `9000`. Klik op **Verbinden**. Gebruik alleen een vertrouwd timingnetwerk: deze WebSocket is niet versleuteld. Deel de poort niet via internet.
 - Vul **Finishlus-ID** exact in als de converter `loop_id` meestuurt. Laat het alleen leeg voor een specifieke finishbron zonder lus-ID. Andere lussen tellen niet. Als de ingestelde en ontvangen aanwezigheid van een lus-ID niet overeenkomen, stopt de invoer met een melding.
 - **Verbonden** bevestigt de WebSocket, niet de verbinding tussen converter en decoder. De desk verwerkt [PASSING-berichten](https://www.ammconverter.eu/docs/decoders/amb/) met `transponder` (anders `tran_code`), een absolute `utc_time` of `rtc_time` met tijdzone, en optioneel `decoder_id`, `hits` en `strength`. Gebruik dezelfde chipnotatie bij **Deelnemers**. Een bericht mag maximaal 4096 bytes zijn.
-- De desk leest geen ruwe P3-pakketten. De afzonderlijke **JSONL-bridge** blijft bruikbaar voor eigen apparatuur met [dit formaat](../samples/decoder.jsonl). Verbind nooit de bridge- of simulatorinvoer met een ruwe decoderpoort.
+- AMM Converter blijft bruikbaar als je de converter al gebruikt, of als je een finishlus-ID wilt filteren. De afzonderlijke **JSONL-bridge** blijft bruikbaar voor eigen apparatuur met [dit formaat](../samples/decoder.jsonl). Verbind nooit de bridge- of simulatorinvoer met een ruwe decoderpoort. Gebruik daarvoor **AMB · P3**.
 - AMM Converter en de JSONL-bridge sturen alleen wat het andere programma doorgeeft. Die bronnen kunnen geen eerdere passings opvragen. Controleer een onderbreking dan zelf. De simulator kan de eigen geschiedenis wel opnieuw ophalen.
 
 ## RACE RESULT Ubidium

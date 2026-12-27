@@ -1,8 +1,11 @@
 use super::*;
 use crate::models::RecordedLog;
 use crate::simulator::{self, DecoderClient, DecoderConfig, Scenario, SimDecoder};
-use crate::timing::{DecoderEvent, DecoderFeed, DecoderSource, UbidiumSource, X2Source};
+use crate::timing::{
+    DecoderEvent, DecoderFeed, DecoderSource, P3SerialSource, P3Source, UbidiumSource, X2Source,
+};
 use std::path::PathBuf;
+use std::thread;
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -10,6 +13,8 @@ enum Mode {
     Simulator,
     JsonLines,
     Ammc,
+    P3,
+    P3Serial,
     Ubidium,
     X2,
 }
@@ -28,6 +33,11 @@ pub(super) struct Timing {
     host: String,
     port: String,
     ammc_loop: String,
+    p3_utc: bool,
+    serial_port: String,
+    serial_baud: String,
+    serial_scan: Option<thread::JoinHandle<serialport::Result<Vec<serialport::SerialPortInfo>>>>,
+    serial_ports: Vec<String>,
     ubidium_id: String,
     ubidium_input: String,
     ubidium_loop: String,
@@ -111,6 +121,11 @@ impl Default for Timing {
             host: "127.0.0.1".into(),
             port: DecoderConfig::default().port.to_string(),
             ammc_loop: String::new(),
+            p3_utc: false,
+            serial_port: String::new(),
+            serial_baud: "9600".into(),
+            serial_scan: None,
+            serial_ports: Vec::new(),
             ubidium_id: String::new(),
             ubidium_input: String::new(),
             ubidium_loop: String::new(),
@@ -225,6 +240,29 @@ impl Timing {
                     .connect_ammc(runtime.handle(), &self.ammc_loop)
                     .map_err(|e| e.to_string())?,
             ),
+            Mode::P3 => {
+                let source = endpoint()?;
+                Feed::Bridge(
+                    P3Source {
+                        host: source.host,
+                        port: source.port,
+                        rtc_utc: self.p3_utc,
+                    }
+                    .connect(runtime.handle())?,
+                )
+            }
+            Mode::P3Serial => Feed::Bridge(
+                P3SerialSource {
+                    port: self.serial_port.clone(),
+                    baud: self
+                        .serial_baud
+                        .trim()
+                        .parse()
+                        .map_err(|_| "Vul een geldige seriële snelheid in.")?,
+                    rtc_utc: self.p3_utc,
+                }
+                .connect(runtime.handle())?,
+            ),
         };
         self.feed = Some(feed);
         self.detail = "Verbinding opzetten…".into();
@@ -327,6 +365,23 @@ impl DeskApp {
                 Err(oneshot::error::TryRecvError::Empty) => {}
             }
         }
+        if let Some(scan) = self.timing.serial_scan.take_if(|task| task.is_finished()) {
+            self.timing.serial_ports.clear();
+            match scan.join() {
+                Ok(Ok(ports)) => {
+                    self.timing.serial_ports = ports.into_iter().map(|p| p.port_name).collect();
+                    self.timing.serial_ports.sort();
+                    self.timing.serial_ports.dedup();
+                    if self.timing.serial_port.is_empty() {
+                        if let Some(port) = self.timing.serial_ports.first() {
+                            self.timing.serial_port = port.clone();
+                        }
+                    }
+                }
+                Ok(Err(e)) => self.timing.detail = format!("Kan de poorten niet ophalen: {e}"),
+                Err(_) => self.timing.detail = "Zoeken naar poorten is onderbroken.".into(),
+            }
+        }
         // One DB snapshot and one public update per batch, never per repaint.
         let mut changed = false;
         for _ in 0..32 {
@@ -339,6 +394,8 @@ impl DeskApp {
                         self.timing.connected = true;
                         self.timing.detail = match self.timing.mode {
                             Mode::Ammc => "AMMC-WebSocket verbonden · wacht op doorkomsten",
+                            Mode::P3 => "P3-decoder verbonden · wacht op doorkomsten",
+                            Mode::P3Serial => "Seriële P3-decoder verbonden · wacht op doorkomsten",
                             Mode::Ubidium => "Ubidium verbonden via TLS · wacht op doorkomsten",
                             Mode::X2 => "X2 aangemeld · abonnement op doorkomsten actief",
                             _ => "TCP verbonden · wacht op JSONL-doorkomsten",
@@ -480,6 +537,8 @@ impl DeskApp {
                             (Mode::Simulator, "Simulator", 5601),
                             (Mode::JsonLines, "JSONL-bridge", 5600),
                             (Mode::Ammc, "AMB · AMMC", 9000),
+                            (Mode::P3, "AMB · P3", 5403),
+                            (Mode::P3Serial, "P3 serieel", 0),
                             (Mode::Ubidium, "Ubidium", ubidium::DEFAULT_PORT),
                             (Mode::X2, "X2 SDK", 0),
                         ] {
@@ -496,10 +555,51 @@ impl DeskApp {
                         self.timing.x2.fields(ui);
                         return;
                     }
-                    ui.columns(2, |c| {
-                        field(&mut c[0], "Host of IP", &mut self.timing.host, "127.0.0.1");
-                        field(&mut c[1], "Poort", &mut self.timing.port, "Poort");
-                    });
+                    if self.timing.mode == Mode::P3Serial {
+                        ui.horizontal_wrapped(|ui| {
+                            field(
+                                ui,
+                                "Seriële poort",
+                                &mut self.timing.serial_port,
+                                "COM3 of /dev/ttyUSB0",
+                            );
+                            field(ui, "Baud", &mut self.timing.serial_baud, "9600");
+                            if ui.add(secondary("Poorten zoeken")).clicked()
+                                && self.timing.serial_scan.is_none()
+                            {
+                                match thread::Builder::new()
+                                    .name("p3-poortlijst".into())
+                                    .spawn(serialport::available_ports)
+                                {
+                                    Ok(task) => self.timing.serial_scan = Some(task),
+                                    Err(e) => {
+                                        self.timing.detail =
+                                            format!("Kan het zoeken niet starten: {e}");
+                                    }
+                                }
+                            }
+                        });
+                        if !self.timing.serial_ports.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                for port in self.timing.serial_ports.clone() {
+                                    if ui
+                                        .selectable_label(self.timing.serial_port == port, &port)
+                                        .clicked()
+                                    {
+                                        self.timing.serial_port = port;
+                                    }
+                                }
+                            });
+                        }
+                    } else {
+                        ui.columns(2, |c| {
+                            field(&mut c[0], "Host of IP", &mut self.timing.host, "127.0.0.1");
+                            field(&mut c[1], "Poort", &mut self.timing.port, "Poort");
+                        });
+                    }
+                    if matches!(self.timing.mode, Mode::P3 | Mode::P3Serial) {
+                        ui.checkbox(&mut self.timing.p3_utc, "Decoderklok staat op UTC");
+                    }
                     if self.timing.mode == Mode::Ammc {
                         field(
                             ui,
@@ -545,7 +645,7 @@ impl DeskApp {
                                 self.error(e);
                             }
                         }
-                        if self.timing.mode != Mode::X2
+                        if !matches!(self.timing.mode, Mode::X2 | Mode::P3Serial)
                             && ui.add_enabled(idle, secondary("Test poort")).clicked()
                         {
                             if let Some(source) = self.timing.endpoint() {
@@ -594,6 +694,8 @@ impl DeskApp {
                     Mode::Simulator => "Tekstprotocol met HELLO en GETALL. Tijd in milliseconden vanaf de start.",
                     Mode::JsonLines => "Een externe decoderbridge levert JSON-regels met een absoluut tijdstip en tijdzone. Eerdere regels komen alleen mee als de bridge ze opnieuw stuurt.",
                     Mode::Ammc => "Verbind met de WebSocket van AMM Converter (ammc-amb -w), niet met de decoderpoort. Vul het exacte loop_id in als het wordt meegestuurd. De converter levert geen opvraagbare geschiedenis.",
+                    Mode::P3 => "Directe P3-verbinding, standaard poort 5403. Zet de decoderklok op UTC of laat het vinkje uit voor Amsterdamse tijd. Alle passings ophalen vraagt de decoder om opgeslagen doorkomsten.",
+                    Mode::P3Serial => "Zelfde P3-protocol via een seriële kabel of USB-adapter. Standaard 9600 baud, 8N1. Gebruik niet tegelijk dezelfde poort als een bord.",
                     Mode::Ubidium => "RACE RESULT · eerst nieuwe metingen. Alle passings ophalen vraagt daarna het huidige bestand opnieuw op. Kies een ingang of lus.",
                     Mode::X2 => "Eerst nieuwe doorkomsten op de gekozen finishlus. Alle passings ophalen vraagt de X2-server om passings vanaf de start. Gebruik het numerieke transponder-ID.",
                 }));

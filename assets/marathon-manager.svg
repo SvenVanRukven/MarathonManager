@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="MarathonManager">
+  <rect x="10" y="10" width="236" height="236" rx="51" fill="#101d36"/>
+  <ellipse cx="128" cy="133" rx="87" ry="54" fill="none" stroke="#6adcff" stroke-width="19"/>
+  <ellipse cx="128" cy="133" rx="59" ry="37" fill="none" stroke="#ffffff" stroke-width="7"/>
+  <ellipse cx="128" cy="133" rx="40" ry="25" fill="#2655e2"/>
+  <rect x="116" y="179" width="23" height="19" fill="#ffc448"/>
+  <path d="M87 77 L118 61 M102 92 L138 74" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
+</svg>

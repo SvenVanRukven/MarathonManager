@@ -62,11 +62,15 @@ fn run() -> anyhow::Result<()> {
         Ok::<_, marathon_manager::db::StoreError>(store)
     })?;
 
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/marathon-manager.png"))
+        .map_err(|error| anyhow::anyhow!("Kan het programmapictogram niet laden: {error}"))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1480.0, 920.0])
             .with_min_inner_size([1120.0, 700.0])
-            .with_title(concat!("MarathonManager ", env!("CARGO_PKG_VERSION"))),
+            .with_title(concat!("MarathonManager ", env!("CARGO_PKG_VERSION")))
+            .with_app_id("MarathonManager")
+            .with_icon(icon),
         ..Default::default()
     };
 

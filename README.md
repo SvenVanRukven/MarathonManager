@@ -23,6 +23,7 @@ Extract the entire ZIP and open a terminal **inside `marathon-manager`**, next t
 ```bash
 ./scripts/run.sh --setup    # first use: dependencies, local PostgreSQL, then the app
 ./scripts/run.sh            # subsequent launches: no package changes or sudo
+./scripts/install-desktop.sh  # menu entry and desktop shortcut for this folder
 ```
 
 Use `./scripts/run.sh --setup --dry-run` to preview the package list without changing anything or launching. `./scripts/setup-postgres.sh` installs and prepares **only PostgreSQL**, without opening the desk. If extraction stripped permissions, run `chmod +x scripts/*.sh marathon-manager` in the download. Earlier ZIPs without a launcher can run `./marathon-manager` directly once PostgreSQL is configured.
@@ -55,7 +56,7 @@ createdb -U postgres -O marathon marathon_central
 Copy-Item .env.example .env
 ```
 
-Uncomment `LOCAL_DATABASE_URL` and `CENTRAL_DATABASE_URL` in `.env` and enter your chosen password. Percent-encode special characters in URL credentials. Run `marathon-manager.exe` from the extracted folder.
+Uncomment `LOCAL_DATABASE_URL` and `CENTRAL_DATABASE_URL` in `.env` and enter your chosen password. Percent-encode special characters in URL credentials. Run `marathon-manager.exe` from the extracted folder. The executable carries the MarathonManager icon. `powershell -File scripts\install-desktop.ps1` places a desktop shortcut that uses that icon.
 
 **Source checkout:** run `./scripts/run.sh` from the repository root on Linux, or use Cargo directly:
 
@@ -71,7 +72,7 @@ The app applies `migrations/local.sql` on startup. It only contacts and migrates
 2. **IJsbaan** sets the race distance, lap length, start line, duplicate window and finish rules. **Nieuwe wedstrijd** starts a separate race with the event's roster without erasing earlier results.
 3. **Deelnemers**: add, edit or remove entries before **Begin**. Use unique relation numbers and transponders. The same bib may be reused in another category, for example Dames and Heren. Separate spare chips with commas. Select **Uit archief** to pull an existing rider, or **Uit Vantage** to sign in to Vantage Manager and load the confirmed start list. The relation number is the Vantage license key, and both personal transponders are kept. Already-raced riders are protected. Optional `VANTAGE_USERNAME` and `VANTAGE_PASSWORD` prefill the sign-in fields; the desk does not save the password.
 4. **Wedstrijd**: switch on **Actief**, then **Begin · Verwerken → Start**. Connect the finish feed between Begin and Start. Use **Stil leggen** and **Hervatten** to pause and resume. **Gemist +1** adds a manual crossing. While paused, click a counted crossing under **Doorkomsten** to exclude or restore it. **Baanbeeld** estimates positions for up to one measured lap, without changing the standings.
-5. **Tijdwaarneming**: connect a supported feed, simulate laps or replay a file. **Alle passings ophalen** works for the simulator, Ubidium and X2. AMM Converter and the JSONL bridge cannot be asked for earlier passings. **Premie**, **Premiebel** and **Premie vastleggen** on **Wedstrijd** record the announced count, the bell and the actual ordered riders. **Finish ronde** finishes riders who have reached the entered lap. See [race rules](docs/race-rules.md) for scoring boundaries.
+5. **Tijdwaarneming**: connect a supported feed, simulate laps or replay a file. **Alle passings ophalen** works for the simulator, P3, Ubidium and X2. AMM Converter and the JSONL bridge cannot be asked for earlier passings. **Premie**, **Premiebel** and **Premie vastleggen** on **Wedstrijd** record the announced count, the bell and the actual ordered riders. **Finish ronde** finishes riders who have reached the entered lap. See [race rules](docs/race-rules.md) for scoring boundaries.
 6. **Live Marathon** shows local results even without Supabase. Publishing is off until the desk connects with the project URL and publishable key and explicitly confirms a baan. The independent service never uses a legacy third-party publisher.
 7. **Finish**, **Finish ronde** or auto finish stores the results locally. **Uitslag** and **Klassement** export the finish table and the desk classification, and **Uitslag** can synchronize the completed event to **Archief**. After finish, **Opnieuw starten** opens a new race in the same event, and **Nieuw evenement** creates a separate event.
 
@@ -81,11 +82,12 @@ The app applies `migrations/local.sql` on startup. It only contacts and migrates
 
 ## Timing inputs
 
+- **AMB · P3**: reads a MYLAPS/AMB P3 decoder directly on TCP port `5403`, or the same protocol over a serial port. No AMM Converter or MYLAPS SDK is required. Prefer the decoder UTC time when present; otherwise treat RTC as UTC or Amsterdam local time. **Alle passings ophalen** asks the decoder to resend stored passings. See [equipment notes](docs/apparatuur.md).
 - **AMB · AMMC**: reads AMM Converter's documented JSON WebSocket output, for example `127.0.0.1:9000`. Configure the exact finish loop when the exporter supplies `loop_id`.
 - **Ubidium**: uses [ubidium-rs](https://crates.io/crates/ubidium-rs) to subscribe to new RACE RESULT detections over gRPC/TLS. Enter the host, port (default `443`), device ID for certificate verification and finish input or active loop ID. Markers never count.
 - **X2 SDK**: reads new finish-loop passings through a separately built, trusted reader using your authorized MYLAPS SDK installation. [Build and connection instructions](docs/apparatuur.md#mylaps-x2-server-via-de-eigen-sdk-installatie). No vendor binaries or credentials are bundled.
 - **Simulator**: the supplied UTF-8 line protocol, not MYLAPS P3. Run `cargo run --locked --example decoder_sim -- 5601 0` for preloaded history or replace `0` with a playback speed. In a started race select **Simulator**, `127.0.0.1:5601` and **Verbinden**. The desk waits for `HELLO`, handles `PING`/`PONG`, requests `GETALL` on connect/reconnect and deduplicates `(race, source, decoder, id)` across restarts. `PASSING;id;chip;time_ms;hits;strength;decoder` uses milliseconds from race start. **Alle passings ophalen** requests history again. **Start simulator · 10×** uses the first transponder of each signed-on rider on the loaded start list, including Vantage labels such as `AB-12345` and `AB-123456`. The built-in practice event still uses `T001`–`T005`.
-- **JSONL-bridge**: connect to a trusted local TCP bridge (default `127.0.0.1:5600`). Each newline-terminated UTF-8 object must include `transponder` and RFC 3339 `time` with timezone. Optional: `hits`, `strength`, `decoder`. See [sample](samples/decoder.jsonl). No offset, no raw vendor packets. The bridge must supply actual timestamps and run on a trusted network. **Test poort** tests reachability only. Port 5403 is reserved for probing; the desktop does not speak raw P3.
+- **JSONL-bridge**: connect to a trusted local TCP bridge (default `127.0.0.1:5600`). Each newline-terminated UTF-8 object must include `transponder` and RFC 3339 `time` with timezone. Optional: `hits`, `strength`, `decoder`. See [sample](samples/decoder.jsonl). No offset, no raw vendor packets. The bridge must supply actual timestamps and run on a trusted network. **Test poort** tests reachability only. Do not point the JSONL bridge at P3 port 5403; use **AMB · P3** for that decoder.
 - **Logfile inlezen**: [sample](samples/recorded-race.json) contains a separate 3-lap scenario using `1001`, `1002`, `1003`, and unknown `9999`. Start a matching new race first. Each JSON passing has exactly one of `time` or `offset_ms`. Records are processed chronologically.
 
 ## Verification
