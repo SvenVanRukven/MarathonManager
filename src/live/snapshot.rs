@@ -76,12 +76,12 @@ impl Snapshot {
             .race_riders
             .iter()
             .filter(|r| r.competition && r.signed_on)
-            .map(|r| (r.bib.as_str(), r))
+            .map(|r| (r.id, r))
             .collect();
         let standings: Vec<_> = view
             .stand
             .iter()
-            .filter_map(|row| eligible.get(row.bib.as_str()).map(|rider| (row, *rider)))
+            .filter_map(|row| eligible.get(&row.rider_id).map(|rider| (row, *rider)))
             .enumerate()
             .map(|(index, (row, rider))| {
                 let time_ms = rider.elapsed_ms(race);
@@ -105,7 +105,7 @@ impl Snapshot {
         let passings = view
             .passings
             .iter()
-            .filter(|p| p.counted && eligible.contains_key(p.bib.as_str()))
+            .filter(|p| p.counted && p.rider_id.is_some_and(|id| eligible.contains_key(&id)))
             .filter_map(|p| {
                 Some(Passing {
                     bib: p.bib.clone(),

@@ -48,6 +48,7 @@ fn race_view() -> (DeskView, DateTime<Utc>) {
         bib: bib.into(),
         name: format!("Name {bib}"),
         club: "Private Club".into(),
+        category: String::new(),
         transponder: Some(format!("chip-{bib}")),
         signed_on: bib != "unsigned",
         competition: true,
@@ -82,6 +83,7 @@ fn race_view() -> (DeskView, DateTime<Utc>) {
             transponder: passing.transponder,
             counted: decision.counted,
             lap: decision.lap_after,
+            rider_id: decision.rider_id,
             ..Default::default()
         });
     }

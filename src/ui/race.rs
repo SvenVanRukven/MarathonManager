@@ -7,6 +7,9 @@ pub(super) struct RaceControls {
     sprint: String,
     sprint_lap: i32,
     panel: usize,
+    finish_lap: String,
+    premie_count: String,
+    log_note: String,
 }
 
 impl DeskApp {
@@ -166,6 +169,7 @@ impl DeskApp {
                     "Huidige stand",
                     "Doorkomsten",
                     "Premies",
+                    "Klassement",
                     "Logboek",
                     "Baanbeeld",
                 ]
@@ -182,36 +186,9 @@ impl DeskApp {
                 0 => self.stand_table(ui, height),
                 1 => self.passing_table(ui, height, false),
                 2 => self.sprint_table(ui),
-                4 => track::show(ui, &self.view, self.show_names, height),
-                _ => {
-                    let events = &self.view.race_events;
-                    table(
-                        ui,
-                        "race-log",
-                        &[
-                            ("Tijd", 102.),
-                            ("Actie", 126.),
-                            ("Sessie", 80.),
-                            ("Groep", 75.),
-                            ("Notitie", 330.),
-                        ],
-                        events.len(),
-                        height,
-                        false,
-                        |i| {
-                            let e = &events[events.len() - 1 - i];
-                            vec![
-                                e.at.with_timezone(&Amsterdam)
-                                    .format("%H:%M:%S")
-                                    .to_string(),
-                                e.event_type.clone(),
-                                e.session_nr.to_string(),
-                                e.group_nr.to_string(),
-                                e.note.clone(),
-                            ]
-                        },
-                    );
-                }
+                3 => self.klassement_table(ui, height),
+                5 => track::show(ui, &self.view, self.show_names, height),
+                _ => self.log_table(ui, height),
             }
         });
         if matches!(self.view.phase.as_str(), "started" | "paused") {
@@ -254,6 +231,26 @@ impl DeskApp {
                     }
                     ui.separator();
                     let running = self.view.phase == "started";
+                    if self.race.premie_count.is_empty() {
+                        self.race.premie_count = "3".into();
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.race.premie_count)
+                            .desired_width(36.)
+                            .hint_text("3"),
+                    );
+                    if ui
+                        .add_enabled(running, secondary("Premie"))
+                        .on_hover_text("Leg het aangekondigde aantal premies vast")
+                        .clicked()
+                    {
+                        match self.race.premie_count.trim().parse::<i32>() {
+                            Ok(count) => {
+                                self.run(async move |d| d.premie(count).await);
+                            }
+                            Err(_) => self.error("Vul een aantal premies tussen 1 en 10 in."),
+                        }
+                    }
                     if ui
                         .add_enabled(running, secondary(format!("{}  Premiebel", icon::BELL)))
                         .clicked()
@@ -267,6 +264,32 @@ impl DeskApp {
                         self.race.sprint.clear();
                         self.race.sprint_lap = self.view.counters.kop;
                         self.open(Dialog::Sprint);
+                    }
+                    ui.separator();
+                    if self.race.finish_lap.is_empty() {
+                        self.race.finish_lap = self.view.counters.kop.max(1).to_string();
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.race.finish_lap)
+                            .desired_width(36.)
+                            .hint_text("Ronde"),
+                    );
+                    if ui.button("Ververs").clicked() {
+                        self.race.finish_lap = self.view.counters.kop.max(1).to_string();
+                    }
+                    if ui
+                        .add(secondary("Finish ronde"))
+                        .on_hover_text(
+                            "Finish rijders die deze ronde al hebben bereikt. Wie lager rijdt, blijft in de wedstrijd.",
+                        )
+                        .clicked()
+                    {
+                        match self.race.finish_lap.trim().parse::<i32>() {
+                            Ok(lap) => {
+                                self.run(async move |d| d.finish_ronde(lap).await);
+                            }
+                            Err(_) => self.error("Vul een finishronde in."),
+                        }
                     }
                 });
             });
@@ -514,13 +537,41 @@ impl DeskApp {
         if dialog == Dialog::Finish {
             ui.label(bold("Wedstrijd finishen?", 22.));
             ui.label("De overgebleven rijders worden geklasseerd en de uitslag wordt opgeslagen. Daarna kun je het evenement opnieuw starten of een nieuw evenement maken.");
+        } else if let Dialog::Log(id) = dialog {
+            ui.label(bold("Logregel wijzigen", 22.));
+            ui.label("Alleen Premie, PremieBel en Sprint kunnen worden aangepast.");
+            field(ui, "Notitie", &mut self.race.log_note, "Notitie");
+            ui.horizontal(|ui| {
+                if ui.add(action("Opslaan")).clicked() {
+                    let note = self.race.log_note.clone();
+                    if self.run(async move |d| d.update_log(id, &note).await) {
+                        self.dialog = None;
+                        self.ok("Logregel opgeslagen.");
+                    }
+                }
+                if ui.add(secondary("Verwijderen").fill(RED)).clicked()
+                    && self.run(async move |d| d.delete_log(id).await)
+                {
+                    self.dialog = None;
+                    self.ok("Logregel verwijderd.");
+                }
+                if ui.add(secondary("Annuleren")).clicked() {
+                    ui.close();
+                }
+            });
+            return;
         } else {
             ui.label(bold("Premie vastleggen", 22.));
             ui.label(format!(
                 "Ronde {} · Voer maximaal tien beennummers in op volgorde van binnenkomst.",
                 self.race.sprint_lap
             ));
-            field(ui, "Beennummers", &mut self.race.sprint, "Bijv. 12, 05, 7");
+            field(
+                ui,
+                "Beennummers",
+                &mut self.race.sprint,
+                "Bijv. 12, 05, 7. Bij hetzelfde beennummer: relatienummer of 12/Dames",
+            );
         }
         ui.horizontal(|ui| {
             let confirmed = if dialog == Dialog::Finish {
@@ -547,6 +598,164 @@ impl DeskApp {
         });
     }
 
+    fn log_table(&mut self, ui: &mut Ui, height: f32) {
+        let events = self.view.race_events.clone();
+        if events.is_empty() {
+            empty(
+                ui,
+                icon::LIST,
+                "Nog geen logboek",
+                "Begin, start en premies verschijnen hier.",
+            );
+            return;
+        }
+        ui.label(hint(
+            "Klik op Premie, PremieBel of Sprint om de notitie te wijzigen of de regel te verwijderen.",
+        ));
+        let picked = table(
+            ui,
+            "race-log",
+            &[
+                ("Tijd", 102.),
+                ("Actie", 126.),
+                ("Sessie", 80.),
+                ("Groep", 75.),
+                ("Notitie", 330.),
+            ],
+            events.len(),
+            height,
+            true,
+            |i| {
+                let e = &events[events.len() - 1 - i];
+                vec![
+                    e.at.with_timezone(&Amsterdam)
+                        .format("%H:%M:%S")
+                        .to_string(),
+                    e.event_type.clone(),
+                    e.session_nr.to_string(),
+                    e.group_nr.to_string(),
+                    e.note.clone(),
+                ]
+            },
+        );
+        if let Some(i) = picked {
+            let event = &events[events.len() - 1 - i];
+            if matches!(event.event_type.as_str(), "Premie" | "PremieBel" | "Sprint") {
+                self.race.log_note = if event.event_type == "Sprint" {
+                    serde_json::from_str::<serde_json::Value>(&event.note)
+                        .ok()
+                        .and_then(|value| {
+                            value.get("bibs").and_then(|bibs| {
+                                bibs.as_array().map(|items| {
+                                    items
+                                        .iter()
+                                        .filter_map(|item| item.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                })
+                            })
+                        })
+                        .unwrap_or_else(|| event.note.clone())
+                } else {
+                    event.note.clone()
+                };
+                self.open(Dialog::Log(event.id));
+            } else {
+                self.error(
+                    "Alleen Premie, PremieBel en Sprint kunnen worden gewijzigd of verwijderd.",
+                );
+            }
+        }
+    }
+
+    fn klassement_rows(&self) -> Vec<Vec<String>> {
+        if self.view.phase == "finished" && !self.view.results.is_empty() {
+            self.view
+                .results
+                .iter()
+                .map(|result| {
+                    let rider = self
+                        .view
+                        .riders
+                        .iter()
+                        .find(|rider| rider.id == result.rider_id);
+                    vec![
+                        result.rank.map(|rank| rank.to_string()).unwrap_or_default(),
+                        rider.map(|rider| rider.bib.clone()).unwrap_or_default(),
+                        rider
+                            .map(|rider| rider.category.clone())
+                            .unwrap_or_default(),
+                        rider
+                            .map(|rider| self.rider_name(&rider.name))
+                            .unwrap_or_default(),
+                        result.laps.to_string(),
+                        result
+                            .time_ms
+                            .map(crate::engine::format_gap_ms)
+                            .unwrap_or_default(),
+                        result.status.clone(),
+                        result.kop.clone(),
+                        result.interval.clone(),
+                    ]
+                })
+                .collect()
+        } else {
+            self.view
+                .stand
+                .iter()
+                .map(|row| {
+                    vec![
+                        row.nr.to_string(),
+                        row.bib.clone(),
+                        row.category.clone(),
+                        self.rider_name(&row.name),
+                        row.laps.to_string(),
+                        row.time.clone(),
+                        row.status.clone(),
+                        row.kop.clone(),
+                        row.interval.clone(),
+                    ]
+                })
+                .collect()
+        }
+    }
+
+    fn klassement_table(&mut self, ui: &mut Ui, height: f32) {
+        ui.label(hint(
+            "Klassement van de desk. Dit is geen officiële federatie-uitslag.",
+        ));
+        self.export_buttons(ui, crate::export::Report::Klassement);
+        let rows = self.klassement_rows();
+        if rows.is_empty() {
+            empty(
+                ui,
+                icon::LIST_NUMBERS,
+                "Nog geen klassement",
+                "Laad een wedstrijd met rijders.",
+            );
+            return;
+        }
+        table(
+            ui,
+            "klassement",
+            &[
+                ("Pos.", 54.),
+                ("Been", 62.),
+                ("Cat.", 80.),
+                ("Naam", 140.),
+                ("Ronde", 72.),
+                ("Tijd", 98.),
+                ("Status", 115.),
+                ("Kop", 88.),
+                ("Int", 88.),
+            ],
+            rows.len(),
+            height,
+            false,
+            |i| rows[i].clone(),
+        );
+    }
+
     pub(super) fn results(&mut self, ui: &mut Ui) {
         let finished = self.view.phase == "finished";
         heading(ui, "Uitslag", &self.event_info(), |ui| {
@@ -562,69 +771,76 @@ impl DeskApp {
             if finished {
                 self.export_buttons(ui, crate::export::Report::Results);
             }
+            self.export_buttons(ui, crate::export::Report::Klassement);
         });
-        card(ui, |ui| {
-            if !finished {
+        if finished {
+            card(ui, |ui| {
+                sides(
+                    ui,
+                    |ui| title(ui, icon::MEDAL, "Eindstand"),
+                    |ui| {
+                        ui.checkbox(&mut self.show_names, "Namen");
+                        if ui.add(secondary("Einde")).clicked()
+                            && self.run(async |d| d.end_race().await)
+                        {
+                            self.ok("Einde vastgelegd in het logboek.");
+                        }
+                    },
+                );
+                let length = self.view.race.as_ref().unwrap().lap_length_m;
+                table(
+                    ui,
+                    "results",
+                    &[
+                        ("Rang", 65.),
+                        ("Been", 64.),
+                        ("Naam", 162.),
+                        ("Ronden", 81.),
+                        ("Tijd", 108.),
+                        ("km/u", 75.),
+                        ("Status", 106.),
+                        ("Kop", 98.),
+                        ("Int", 88.),
+                    ],
+                    self.view.results.len(),
+                    410.,
+                    false,
+                    |i| {
+                        let r = &self.view.results[i];
+                        let rider = self.view.riders.iter().find(|v| v.id == r.rider_id);
+                        vec![
+                            r.rank.map(|v| v.to_string()).unwrap_or_default(),
+                            rider.map(|v| v.bib.clone()).unwrap_or_default(),
+                            rider.map(|v| self.rider_name(&v.name)).unwrap_or_default(),
+                            r.laps.to_string(),
+                            r.time_ms.map(format_gap_ms).unwrap_or_default(),
+                            average_kmh(r.laps, length, r.time_ms)
+                                .map(|v| format!("{v:.1}"))
+                                .unwrap_or_default(),
+                            r.status.clone(),
+                            r.kop.clone(),
+                            r.interval.clone(),
+                        ]
+                    },
+                );
+            });
+            card(ui, |ui| {
+                title(ui, icon::BELL, "Premies");
+                self.sprint_table(ui);
+            });
+        } else {
+            card(ui, |ui| {
                 empty(
                     ui,
                     icon::TROPHY,
                     "Nog geen uitslag",
                     "Na de finish verschijnt de lokale uitslag hier.",
                 );
-                return;
-            }
-            sides(
-                ui,
-                |ui| title(ui, icon::MEDAL, "Eindstand"),
-                |ui| {
-                    ui.checkbox(&mut self.show_names, "Namen");
-                    if ui.add(secondary("Einde")).clicked()
-                        && self.run(async |d| d.end_race().await)
-                    {
-                        self.ok("Einde vastgelegd in het logboek.");
-                    }
-                },
-            );
-            let length = self.view.race.as_ref().unwrap().lap_length_m;
-            table(
-                ui,
-                "results",
-                &[
-                    ("Rang", 65.),
-                    ("Been", 64.),
-                    ("Naam", 162.),
-                    ("Ronden", 81.),
-                    ("Tijd", 108.),
-                    ("km/u", 75.),
-                    ("Status", 106.),
-                    ("Kop", 98.),
-                    ("Int", 88.),
-                ],
-                self.view.results.len(),
-                410.,
-                false,
-                |i| {
-                    let r = &self.view.results[i];
-                    let rider = self.view.riders.iter().find(|v| v.id == r.rider_id);
-                    vec![
-                        r.rank.map(|v| v.to_string()).unwrap_or_default(),
-                        rider.map(|v| v.bib.clone()).unwrap_or_default(),
-                        rider.map(|v| self.rider_name(&v.name)).unwrap_or_default(),
-                        r.laps.to_string(),
-                        r.time_ms.map(format_gap_ms).unwrap_or_default(),
-                        average_kmh(r.laps, length, r.time_ms)
-                            .map(|v| format!("{v:.1}"))
-                            .unwrap_or_default(),
-                        r.status.clone(),
-                        r.kop.clone(),
-                        r.interval.clone(),
-                    ]
-                },
-            );
-        });
+            });
+        }
         card(ui, |ui| {
-            title(ui, icon::BELL, "Premies");
-            self.sprint_table(ui);
+            title(ui, icon::TROPHY, "Klassement");
+            self.klassement_table(ui, 280.);
         });
     }
 }

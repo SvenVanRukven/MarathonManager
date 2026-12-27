@@ -4,6 +4,7 @@
 #error "This header is for the isolated X2 reader test only"
 #endif
 
+#include <cstdint>
 #include <ctime>
 
 #define STDCALL
@@ -40,10 +41,15 @@ inline bool mta_is_connected(Fixture* f) { return f->connected; }
 inline bool mta_is_authenticated(Fixture* f) { return f->connected; }
 inline bool mta_time_is_synced(Fixture* f) { return f->connected; }
 inline auto mta_eventdata_handle_alloc_live(Fixture* f, void* ctx) { f->context = ctx; return f; }
+inline auto mta_eventdata_handle_alloc_live_with_resend(Fixture* f, mdp_time_t from, void* ctx) {
+    if (from <= 0) return static_cast<Fixture*>(nullptr);
+    f->context = ctx;
+    return f;
+}
 inline bool mta_eventdata_handle_dealloc(Fixture*, Fixture*) { return true; }
 inline void mta_notify_passing(Fixture* f, decltype(Fixture::callback) cb) { f->callback = cb; }
 inline bool mta_eventdata_subscribe(Fixture* f, Event e, uint32_t limit, bool cache) {
-    return f->callback && e == mtaPassing && !limit && !cache;
+    return f->callback && e == mtaPassing && !cache && (limit == 0 || limit == UINT32_MAX);
 }
 inline mdp_time_t mta_time_get_utc(Fixture* f) {
     return (std::time(nullptr) - (f->stale ? 3600 : 0)) * MDP_SECOND;

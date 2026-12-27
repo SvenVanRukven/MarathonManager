@@ -265,6 +265,28 @@ impl Timing {
 }
 
 impl DeskApp {
+    fn request_passing_history(&mut self) {
+        let seconds = self
+            .view
+            .race
+            .as_ref()
+            .and_then(|race| race.started_at)
+            .map(|start| (Utc::now() - start).num_seconds().max(0) as u64 + 10)
+            .unwrap_or(3600);
+        match &self.timing.feed {
+            Some(Feed::Simulator { handle, .. }) => {
+                handle.fetch_all();
+                self.ok("Eerdere simulatorpassings worden opnieuw opgevraagd.");
+            }
+            Some(Feed::Bridge(feed)) if feed.request_history(seconds.max(1)) => {
+                self.ok("Eerdere passings worden opgevraagd. Al getelde metingen blijven één keer staan.");
+            }
+            _ => self.error(
+                "Deze bron kan geen eerdere passings opvragen. Controleer de ontbrekende periode zelf.",
+            ),
+        }
+    }
+
     fn roster_scenario(&self) -> Result<Scenario, String> {
         let laps = self
             .view
@@ -545,13 +567,23 @@ impl DeskApp {
                         if ui.add(secondary("Verbreken")).clicked() {
                             self.timing.disconnect();
                         }
-                        if let Some(Feed::Simulator { handle, .. }) = &self.timing.feed {
-                            if ui
+                        let can_history = match &self.timing.feed {
+                            Some(Feed::Simulator { .. }) => true,
+                            Some(Feed::Bridge(feed)) => feed.can_request_history(),
+                            None => false,
+                        };
+                        if can_history
+                            && ui
                                 .add_enabled(self.timing.connected, action("Alle passings ophalen"))
                                 .clicked()
-                            {
-                                handle.fetch_all();
-                            }
+                        {
+                            self.request_passing_history();
+                        } else if self.timing.connected
+                            && matches!(self.timing.mode, Mode::Ammc | Mode::JsonLines)
+                        {
+                            ui.label(hint(
+                                "Deze bron stuurt alleen wat het andere programma doorgeeft. Eerdere passings kunnen niet worden opgevraagd.",
+                            ));
                         }
                     }
                 });
@@ -560,10 +592,10 @@ impl DeskApp {
                 }
                 ui.label(hint(match self.timing.mode {
                     Mode::Simulator => "Tekstprotocol met HELLO en GETALL. Tijd in milliseconden vanaf de start.",
-                    Mode::JsonLines => "Een externe decoderbridge levert JSON-regels met een absoluut tijdstip en tijdzone.",
-                    Mode::Ammc => "Verbind met de WebSocket van AMM Converter (ammc-amb -w), niet met de decoderpoort. Vul het exacte loop_id in als het wordt meegestuurd.",
-                    Mode::Ubidium => "RACE RESULT · alleen nieuwe metingen via gRPC/TLS. Kies een ingang of lus. Bij beide moet de meting aan beide voldoen. Laat de lus leeg voor passieve chips.",
-                    Mode::X2 => "Alleen nieuwe doorkomsten op de gekozen finishlus. Gebruik het numerieke transponder-ID en een gesynchroniseerde X2-server.",
+                    Mode::JsonLines => "Een externe decoderbridge levert JSON-regels met een absoluut tijdstip en tijdzone. Eerdere regels komen alleen mee als de bridge ze opnieuw stuurt.",
+                    Mode::Ammc => "Verbind met de WebSocket van AMM Converter (ammc-amb -w), niet met de decoderpoort. Vul het exacte loop_id in als het wordt meegestuurd. De converter levert geen opvraagbare geschiedenis.",
+                    Mode::Ubidium => "RACE RESULT · eerst nieuwe metingen. Alle passings ophalen vraagt daarna het huidige bestand opnieuw op. Kies een ingang of lus.",
+                    Mode::X2 => "Eerst nieuwe doorkomsten op de gekozen finishlus. Alle passings ophalen vraagt de X2-server om passings vanaf de start. Gebruik het numerieke transponder-ID.",
                 }));
             });
             card(right, |ui| {

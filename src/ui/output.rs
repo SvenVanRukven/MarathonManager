@@ -2,7 +2,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use super::*;
-use crate::export::{results_tsv, Printout, Report};
+use crate::export::{klassement_tsv, results_tsv, Printout, Report};
 
 pub(super) type ExportJob = tokio::task::JoinHandle<anyhow::Result<Option<PathBuf>>>;
 
@@ -40,6 +40,7 @@ impl DeskApp {
                     }
                 }
                 Report::Results => results_tsv(&self.view),
+                Report::Klassement => klassement_tsv(&self.view),
             })
         };
         // A modal save dialog must not stall the clock or stop draining a live feed.

@@ -19,9 +19,17 @@ CREATE TABLE IF NOT EXISTS riders (
     transponder TEXT,
     signed_on BOOLEAN NOT NULL DEFAULT TRUE,
     competition BOOLEAN NOT NULL DEFAULT TRUE,
-    UNIQUE (event_id, relnr),
-    UNIQUE (event_id, bib)
+    UNIQUE (event_id, relnr)
 );
+
+ALTER TABLE riders
+    ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE riders DROP CONSTRAINT IF EXISTS riders_event_id_bib_key;
+
+-- Men and Ladies may share a bib. The same bib stays unique inside one category.
+CREATE UNIQUE INDEX IF NOT EXISTS riders_event_category_bib
+    ON riders (event_id, lower(btrim(category)), bib);
 
 CREATE UNIQUE INDEX IF NOT EXISTS riders_event_transponder
     ON riders (event_id, transponder)

@@ -20,7 +20,8 @@ const RACE_COLUMNS: &str = "id, event_id, name, planned_laps, lap_length_m, star
     phase, started_at, finished_at, pause_times, next_finish_rank";
 const PASSING_COLUMNS: &str = "id, race_id, rider_id, transponder, passed_at, hits, strength,
     decoder, source, counted, ignore_reason, lap_after";
-const RIDER_COLUMNS: &str = "id, event_id, relnr, bib, name, club, signed_on, competition,
+const RIDER_COLUMNS: &str =
+    "id, event_id, relnr, bib, name, club, category, signed_on, competition,
     coalesce((select string_agg(c.chip, ', ' order by c.ordinal) from rider_chips c
               where c.rider_id = riders.id), transponder) as transponder";
 
@@ -258,7 +259,7 @@ impl Store {
 
     pub async fn list_riders(&self, event_id: Uuid) -> Result<Vec<RiderRecord>, StoreError> {
         let rows = sqlx::query(&format!(
-            "SELECT {RIDER_COLUMNS} FROM riders WHERE event_id = $1 ORDER BY bib"
+            "SELECT {RIDER_COLUMNS} FROM riders WHERE event_id = $1 ORDER BY category, bib, relnr"
         ))
         .bind(event_id)
         .fetch_all(&self.local)
@@ -276,7 +277,7 @@ impl Store {
         let chips = chip_list(input.transponder.as_deref());
         let mut tx = self.local.begin().await?;
         sqlx::query(
-            "INSERT INTO riders (id, event_id, relnr, bib, name, club, transponder, signed_on, competition) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            "INSERT INTO riders (id, event_id, relnr, bib, name, club, category, transponder, signed_on, competition) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         )
         .bind(id)
         .bind(event_id)
@@ -284,6 +285,7 @@ impl Store {
         .bind(input.bib.trim())
         .bind(input.name.trim())
         .bind(input.club.trim())
+        .bind(input.category.trim())
         .bind(chips.first())
         .bind(input.signed_on)
         .bind(input.competition)
@@ -364,14 +366,15 @@ impl Store {
                 .or(current.transponder.as_deref()),
         );
         sqlx::query(
-            "UPDATE riders SET relnr = $2, bib = $3, name = $4, club = $5, transponder = $6,
-             signed_on = $7, competition = $8 WHERE id = $1",
+            "UPDATE riders SET relnr = $2, bib = $3, name = $4, club = $5, category = $6, transponder = $7,
+             signed_on = $8, competition = $9 WHERE id = $1",
         )
         .bind(id)
         .bind(relnr)
         .bind(bib)
         .bind(name)
         .bind(patch.club.as_deref().unwrap_or(&current.club).trim())
+        .bind(patch.category.as_deref().unwrap_or(&current.category).trim())
         .bind(chips.first())
         .bind(patch.signed_on.unwrap_or(current.signed_on))
         .bind(patch.competition.unwrap_or(current.competition))
@@ -643,6 +646,46 @@ impl Store {
         .bind(note)
         .execute(conn)
         .await?;
+        Ok(())
+    }
+
+    pub async fn update_race_event(
+        &self,
+        race_id: Uuid,
+        id: i64,
+        note: &str,
+    ) -> Result<(), StoreError> {
+        let updated = sqlx::query(
+            "UPDATE race_events SET note = $3 WHERE race_id = $1 AND id = $2
+             AND event_type IN ('Premie', 'PremieBel', 'Sprint')",
+        )
+        .bind(race_id)
+        .bind(id)
+        .bind(note)
+        .execute(&self.local)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(StoreError::Message(
+                "Deze logregel kan niet worden gewijzigd.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn delete_race_event(&self, race_id: Uuid, id: i64) -> Result<(), StoreError> {
+        let deleted = sqlx::query(
+            "DELETE FROM race_events WHERE race_id = $1 AND id = $2
+             AND event_type IN ('Premie', 'PremieBel', 'Sprint')",
+        )
+        .bind(race_id)
+        .bind(id)
+        .execute(&self.local)
+        .await?;
+        if deleted.rows_affected() != 1 {
+            return Err(StoreError::Message(
+                "Deze logregel kan niet worden verwijderd.".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -972,7 +1015,7 @@ fn map_unique(err: sqlx::Error) -> StoreError {
         }
         if db.is_unique_violation() {
             return StoreError::Message(
-                "Relnr., beennummer of transponder is al in gebruik bij dit evenement".into(),
+                "Relnr., transponder, of beennummer in deze categorie is al in gebruik bij dit evenement".into(),
             );
         }
     }
@@ -1018,6 +1061,7 @@ fn rider_from_row(row: sqlx::postgres::PgRow) -> RiderRecord {
         bib: row.get("bib"),
         name: row.get("name"),
         club: row.get("club"),
+        category: row.get("category"),
         transponder: row.get("transponder"),
         signed_on: row.get("signed_on"),
         competition: row.get("competition"),

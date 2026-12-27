@@ -410,7 +410,10 @@ impl Desk {
         let existing = self.store.list_riders(event_id).await?;
         let mut relnrs: HashSet<String> =
             existing.iter().map(|rider| rider.relnr.clone()).collect();
-        let mut bibs: HashSet<String> = existing.iter().map(|rider| rider.bib.clone()).collect();
+        let mut bibs: HashSet<(String, String)> = existing
+            .iter()
+            .map(|rider| (category_key(&rider.category), rider.bib.clone()))
+            .collect();
         let mut chips: HashSet<String> = existing
             .iter()
             .flat_map(|rider| {
@@ -436,8 +439,9 @@ impl Desk {
                 .filter(|chip| !chip.is_empty())
                 .map(str::to_owned)
                 .collect();
+            let bib_key = (category_key(&rider.category), rider.bib.trim().to_owned());
             if relnrs.contains(rider.relnr.trim())
-                || bibs.contains(rider.bib.trim())
+                || bibs.contains(&bib_key)
                 || rider_chips.iter().any(|chip| chips.contains(chip))
             {
                 skipped += 1;
@@ -445,7 +449,7 @@ impl Desk {
             }
             self.store.add_rider(event_id, &rider).await?;
             relnrs.insert(rider.relnr.trim().to_owned());
-            bibs.insert(rider.bib.trim().to_owned());
+            bibs.insert(bib_key);
             chips.extend(rider_chips);
             added += 1;
         }
@@ -481,6 +485,7 @@ impl Desk {
                     bib: bib.to_string(),
                     name: central.name,
                     club: central.club,
+                    category: String::new(),
                     transponder,
                     signed_on: true,
                     competition: true,
@@ -533,6 +538,11 @@ impl Desk {
             race.finish_rider(rider_id, now)
         })
         .await
+    }
+
+    pub async fn finish_ronde(&mut self, lap: i32) -> Result<(), DeskError> {
+        self.change_engine("Finish ronde", move |race, now| race.finish_ronde(lap, now))
+            .await
     }
 
     pub async fn missed(&mut self, rider_id: Uuid) -> Result<(), DeskError> {
@@ -739,23 +749,17 @@ impl Desk {
                 "Geef 1 tot en met 10 beennummers op".into(),
             ));
         }
-        let bibs: Vec<_> = bibs.into_iter().map(|bib| bib.trim().to_owned()).collect();
+        let tokens: Vec<_> = bibs.into_iter().map(|bib| bib.trim().to_owned()).collect();
+        let mut bibs = Vec::new();
         let mut seen = HashSet::new();
-        for bib in &bibs {
-            if bib.is_empty() || !seen.insert(bib) {
+        for token in &tokens {
+            let label = sprint_label(engine, token)?;
+            if !seen.insert(label.clone()) {
                 return Err(DeskError::Message(
                     "Geef unieke, niet-lege beennummers op".into(),
                 ));
             }
-            if !engine
-                .riders
-                .iter()
-                .any(|r| &r.bib == bib && r.status.racing())
-            {
-                return Err(DeskError::Message(format!(
-                    "Beennummer {bib} is niet onderweg"
-                )));
-            }
+            bibs.push(label);
         }
         if lap < 0
             || lap
@@ -778,6 +782,16 @@ impl Desk {
     }
 
     pub async fn premie(&mut self, aantal: i32) -> Result<(), DeskError> {
+        if !(1..=10).contains(&aantal) {
+            return Err(DeskError::Message(
+                "Het aantal premies moet tussen 1 en 10 liggen.".into(),
+            ));
+        }
+        if self.engine()?.phase != RacePhase::Started {
+            return Err(DeskError::Message(
+                "Een premie kan alleen tijdens de wedstrijd".into(),
+            ));
+        }
         let race_id = self.loaded_race()?;
         self.store
             .add_race_event(race_id, Utc::now(), "Premie", &format!("aantal {aantal}"))
@@ -786,11 +800,82 @@ impl Desk {
     }
 
     pub async fn premiebel(&mut self) -> Result<(), DeskError> {
+        if self.engine()?.phase != RacePhase::Started {
+            return Err(DeskError::Message(
+                "De premiebel kan alleen tijdens de wedstrijd".into(),
+            ));
+        }
         let race_id = self.loaded_race()?;
         self.store
             .add_race_event(race_id, Utc::now(), "PremieBel", "Premie aangekondigd")
             .await?;
         Ok(())
+    }
+
+    pub async fn update_log(&mut self, id: i64, note: &str) -> Result<(), DeskError> {
+        let event = self.editable_log(id).await?;
+        let note = note.trim();
+        if note.is_empty() {
+            return Err(DeskError::Message("Vul een notitie in.".into()));
+        }
+        let stored = if event.event_type == "Sprint" {
+            let previous: SprintOrder = serde_json::from_str(&event.note).map_err(|_| {
+                DeskError::Message("Deze premie-uitslag kan niet worden gelezen.".into())
+            })?;
+            let bibs = if note.starts_with('{') {
+                let order: SprintOrder = serde_json::from_str(note).map_err(|_| {
+                    DeskError::Message(
+                        "Een premie-uitslag moet de vastgelegde volgorde houden.".into(),
+                    )
+                })?;
+                order.bibs
+            } else {
+                note.split(',')
+                    .map(str::trim)
+                    .filter(|bib| !bib.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            };
+            if bibs.is_empty() || bibs.len() > 10 {
+                return Err(DeskError::Message(
+                    "Geef 1 tot en met 10 beennummers op".into(),
+                ));
+            }
+            serde_json::to_string(&SprintOrder {
+                lap: previous.lap,
+                bibs,
+            })
+            .map_err(|err| DeskError::Message(err.to_string()))?
+        } else {
+            note.to_owned()
+        };
+        self.store
+            .update_race_event(event.race_id, id, &stored)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_log(&mut self, id: i64) -> Result<(), DeskError> {
+        let event = self.editable_log(id).await?;
+        self.store.delete_race_event(event.race_id, id).await?;
+        Ok(())
+    }
+
+    async fn editable_log(&self, id: i64) -> Result<RaceEventRecord, DeskError> {
+        let race_id = self.loaded_race()?;
+        let event = self
+            .store
+            .list_race_events(race_id)
+            .await?
+            .into_iter()
+            .find(|event| event.id == id)
+            .ok_or_else(|| DeskError::Message("Deze logregel bestaat niet.".into()))?;
+        if !matches!(event.event_type.as_str(), "Premie" | "PremieBel" | "Sprint") {
+            return Err(DeskError::Message(
+                "Alleen Premie, PremieBel en Sprint kunnen worden gewijzigd of verwijderd.".into(),
+            ));
+        }
+        Ok(event)
     }
 
     pub async fn sync(&mut self) -> Result<SyncReport, DeskError> {
@@ -995,6 +1080,69 @@ impl Desk {
 
 // Compute intervals at the precision Postgres can reload, including the first
 // crossing at an exact millisecond offset from an operator-initiated Start.
+fn category_key(category: &str) -> String {
+    category.trim().to_lowercase()
+}
+
+fn sprint_label(engine: &RaceEngine, token: &str) -> Result<String, DeskError> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(DeskError::Message(
+            "Geef unieke, niet-lege beennummers op".into(),
+        ));
+    }
+    let racing: Vec<_> = engine
+        .riders
+        .iter()
+        .filter(|rider| rider.status.racing())
+        .collect();
+    if let Some(rider) = racing.iter().find(|rider| rider.relnr == token) {
+        return Ok(sprint_display(engine, rider));
+    }
+    let (bib, category) = split_sprint_token(token);
+    let matches: Vec<_> = racing
+        .iter()
+        .copied()
+        .filter(|rider| rider.bib == bib)
+        .filter(|rider| {
+            category.is_none_or(|wanted| category_key(&rider.category) == category_key(wanted))
+        })
+        .collect();
+    match matches.as_slice() {
+        [rider] => Ok(sprint_display(engine, rider)),
+        [] => Err(DeskError::Message(format!(
+            "Beennummer {token} is niet onderweg"
+        ))),
+        _ => Err(DeskError::Message(format!(
+            "Beennummer {bib} hoort bij meer dan één rijder. Gebruik het relatienummer of beennummer en categorie."
+        ))),
+    }
+}
+
+fn split_sprint_token(token: &str) -> (&str, Option<&str>) {
+    if let Some((bib, category)) = token.split_once('/') {
+        (bib.trim(), Some(category.trim()))
+    } else {
+        (token, None)
+    }
+}
+
+fn sprint_display(engine: &RaceEngine, rider: &crate::engine::EngineRider) -> String {
+    let shared = engine
+        .riders
+        .iter()
+        .filter(|other| other.bib == rider.bib)
+        .count()
+        > 1;
+    if !shared {
+        rider.bib.clone()
+    } else if rider.category.trim().is_empty() {
+        format!("{} ({})", rider.bib, rider.relnr)
+    } else {
+        format!("{} ({})", rider.bib, rider.category.trim())
+    }
+}
+
 fn postgres_time(at: DateTime<Utc>) -> DateTime<Utc> {
     DateTime::from_timestamp_micros(at.timestamp_micros()).unwrap_or(at)
 }

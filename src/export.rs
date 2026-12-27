@@ -16,10 +16,11 @@ use krilla::{
 
 use crate::{deelnemers::ja_nee, desk::DeskView, engine::format_ms, live::average_kmh};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Report {
     Participants,
     Results,
+    Klassement,
 }
 
 impl Report {
@@ -27,6 +28,7 @@ impl Report {
         match self {
             Self::Participants => "Deelnemers",
             Self::Results => "Uitslag",
+            Self::Klassement => "Klassement",
         }
     }
 
@@ -54,8 +56,59 @@ impl Report {
                 ("Kop", 90.),
                 ("Int", 86.),
             ],
+            Self::Klassement => &[
+                ("Pos.", 48.),
+                ("Been", 52.),
+                ("Cat.", 70.),
+                ("Naam", 168.),
+                ("Ronden", 58.),
+                ("Tijd", 88.),
+                ("Status", 96.),
+                ("Kop", 100.),
+                ("Int", 98.),
+            ],
         }
     }
+}
+
+pub fn klassement_tsv(view: &DeskView) -> String {
+    let mut text =
+        String::from("Positie\tBeennummer\tCategorie\tNaam\tRonden\tTijd\tStatus\tKop\tInt\n");
+    if view.phase == "finished" && !view.results.is_empty() {
+        for result in &view.results {
+            let rider = view.riders.iter().find(|rider| rider.id == result.rider_id);
+            let _ = writeln!(
+                text,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                result.rank.map(|n| n.to_string()).unwrap_or_default(),
+                rider.map_or("", |rider| rider.bib.as_str()),
+                rider.map_or("", |rider| rider.category.as_str()),
+                rider.map_or("", |rider| rider.name.as_str()),
+                result.laps,
+                format_ms(result.time_ms),
+                result.status,
+                result.kop,
+                result.interval
+            );
+        }
+    } else {
+        for row in &view.stand {
+            let _ = writeln!(
+                text,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                row.nr,
+                row.bib,
+                row.category,
+                row.name,
+                row.laps,
+                row.time,
+                row.status,
+                row.kop,
+                row.interval
+            );
+        }
+    }
+    text
 }
 
 /// Keep the original spreadsheet column order for clubs that import this file.
@@ -107,7 +160,7 @@ impl Printout {
                 let clubs: HashMap<_, _> = view
                     .riders
                     .iter()
-                    .map(|r| (r.bib.as_str(), r.club.as_str()))
+                    .map(|r| (r.relnr.as_str(), r.club.as_str()))
                     .collect();
                 view.participants
                     .iter()
@@ -115,7 +168,7 @@ impl Printout {
                         vec![
                             r.bib.clone(),
                             name(&r.name),
-                            name(clubs.get(r.bib.as_str()).copied().unwrap_or("")),
+                            name(clubs.get(r.relnr.as_str()).copied().unwrap_or("")),
                             ja_nee(r.signed_on).into(),
                             ja_nee(r.competition).into(),
                             r.laps.to_string(),
@@ -124,6 +177,45 @@ impl Printout {
                         ]
                     })
                     .collect()
+            }
+            Report::Klassement => {
+                let riders: HashMap<_, _> = view.riders.iter().map(|r| (r.id, r)).collect();
+                if view.phase == "finished" && !view.results.is_empty() {
+                    view.results
+                        .iter()
+                        .map(|result| {
+                            let rider = riders.get(&result.rider_id);
+                            vec![
+                                result.rank.map(|n| n.to_string()).unwrap_or_default(),
+                                rider.map(|r| r.bib.clone()).unwrap_or_default(),
+                                rider.map(|r| r.category.clone()).unwrap_or_default(),
+                                name(rider.map_or("", |r| r.name.as_str())),
+                                result.laps.to_string(),
+                                format_ms(result.time_ms),
+                                result.status.clone(),
+                                result.kop.clone(),
+                                result.interval.clone(),
+                            ]
+                        })
+                        .collect()
+                } else {
+                    view.stand
+                        .iter()
+                        .map(|row| {
+                            vec![
+                                row.nr.to_string(),
+                                row.bib.clone(),
+                                row.category.clone(),
+                                name(&row.name),
+                                row.laps.to_string(),
+                                row.time.clone(),
+                                row.status.clone(),
+                                row.kop.clone(),
+                                row.interval.clone(),
+                            ]
+                        })
+                        .collect()
+                }
             }
             Report::Results => {
                 ensure!(
@@ -157,11 +249,17 @@ impl Printout {
             .map(|d| d.format("%d-%m-%Y").to_string())
             .unwrap_or_default();
         let distance = format!("{} ronden van {} m", race.planned_laps, race.lap_length_m);
+        let klassement_note = if report == Report::Klassement {
+            "Klassement van de desk, geen federatie-uitslag"
+        } else {
+            ""
+        };
         let details = [
             event.venue.as_str(),
             &date,
             &distance,
             if names { "" } else { "Zonder namen" },
+            klassement_note,
         ]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -337,7 +435,7 @@ mod tests {
         let clipped = face.fit(&"Ĳsclub ".repeat(32), 10., 125.);
         assert!(clipped.ends_with('…'));
         assert_eq!(clipped, face.fit(&clipped, 10., 125.));
-        for layout in [Report::Participants, Report::Results] {
+        for layout in [Report::Participants, Report::Results, Report::Klassement] {
             assert_eq!(layout.columns().iter().map(|c| c.1).sum::<f32>(), 778.);
         }
     }

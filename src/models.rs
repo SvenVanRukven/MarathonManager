@@ -20,6 +20,8 @@ pub struct RiderRecord {
     pub bib: String,
     pub name: String,
     pub club: String,
+    #[serde(default)]
+    pub category: String,
     pub transponder: Option<String>,
     pub signed_on: bool,
     pub competition: bool,
@@ -189,6 +191,8 @@ pub struct NewRider {
     pub name: String,
     #[serde(default)]
     pub club: String,
+    #[serde(default)]
+    pub category: String,
     pub transponder: Option<String>,
     #[serde(default = "default_true")]
     pub signed_on: bool,
@@ -206,6 +210,7 @@ pub struct RiderPatch {
     pub bib: Option<String>,
     pub name: Option<String>,
     pub club: Option<String>,
+    pub category: Option<String>,
     pub transponder: Option<String>,
     pub signed_on: Option<bool>,
     pub competition: Option<bool>,

@@ -1,6 +1,6 @@
 //! RACE RESULT Ubidium: receive the selected finish point only. The
 //! `ubidium-rs` client verifies the device certificate against the device ID.
-use super::*;
+use super::{FeedCommand, *};
 use tokio_stream::wrappers::ReceiverStream;
 use ubidium::pb::{
     cmd_get_passings::{End, EndReference, Start, StartReference},
@@ -40,10 +40,17 @@ impl UbidiumSource {
         } else {
             format!("{host}:{port}")
         };
-        Ok(DecoderFeed::spawn(runtime, |tx| self.read(address, tx)))
+        Ok(DecoderFeed::spawn_commands(runtime, |tx, commands| {
+            self.read(address, tx, commands)
+        }))
     }
 
-    async fn read(self, address: String, tx: mpsc::Sender<DecoderEvent>) -> Result<(), String> {
+    async fn read(
+        self,
+        address: String,
+        tx: mpsc::Sender<DecoderEvent>,
+        mut commands: mpsc::Receiver<FeedCommand>,
+    ) -> Result<(), String> {
         // reqwest enables AWS-LC and the SDK enables ring. With two providers
         // rustls cannot pick a default for tonic automatically.
         if rustls::crypto::CryptoProvider::get_default().is_none() {
@@ -85,27 +92,46 @@ impl UbidiumSource {
             return Ok(());
         }
         let mut stream = response.into_inner();
-        while let Some(reply) = stream
-            .message()
-            .await
-            .map_err(|e| format!("Ubidium-stream gestopt: {}.", e.code()))?
-        {
-            match reply.response {
-                Some(passing_response::Response::Passing(row)) => {
-                    if let Some(event) = self.crossing(row)? {
-                        if tx.send(event).await.is_err() {
-                            return Ok(());
+        // Keep the passing stream uncancellable. History only sends a new get.
+        let writer = tokio::spawn(async move {
+            while let Some(FeedCommand::History { .. }) = commands.recv().await {
+                // A new get request replaces the live subscription. Current-file
+                // history is the documented replay; the desk still counts only
+                // crossings from Start onward.
+                if requests.send(history_request()).await.is_err() {
+                    break;
+                }
+            }
+            requests
+        });
+        let result = async {
+            loop {
+                let Some(reply) = stream
+                    .message()
+                    .await
+                    .map_err(|e| format!("Ubidium-stream gestopt: {}.", e.code()))?
+                else {
+                    break;
+                };
+                match reply.response {
+                    Some(passing_response::Response::Passing(row)) => {
+                        if let Some(event) = self.crossing(row)? {
+                            if tx.send(event).await.is_err() {
+                                return Ok(());
+                            }
                         }
                     }
+                    Some(passing_response::Response::Error(e)) => {
+                        return Err(format!("Ubidium-fout {}.", e.code))
+                    }
+                    Some(passing_response::Response::Welcome(_)) | None => {}
                 }
-                Some(passing_response::Response::Error(e)) => {
-                    return Err(format!("Ubidium-fout {}.", e.code))
-                }
-                Some(passing_response::Response::Welcome(_)) | None => {}
             }
+            Err("De Ubidium heeft de metingen gestopt. Verbind opnieuw.".into())
         }
-        drop(requests);
-        Err("De Ubidium heeft de metingen gestopt. Verbind opnieuw.".into())
+        .await;
+        writer.abort();
+        result
     }
 
     fn crossing(&self, p: Passing) -> Result<Option<DecoderEvent>, &'static str> {
@@ -153,9 +179,17 @@ impl UbidiumSource {
 }
 
 fn live_request() -> PassingRequest {
+    passing_request(StartReference::Now)
+}
+
+fn history_request() -> PassingRequest {
+    passing_request(StartReference::BeginningOfCurrentFile)
+}
+
+fn passing_request(start: StartReference) -> PassingRequest {
     PassingRequest {
         cmd: Some(passing_request::Cmd::Get(CmdGetPassings {
-            start: Some(Start::StartRef(StartReference::Now as i32)),
+            start: Some(Start::StartRef(start as i32)),
             end: Some(End::EndRef(EndReference::UntilStopped as i32)),
         })),
     }
@@ -216,6 +250,19 @@ mod tests {
         assert_eq!(
             command.start,
             Some(Start::StartRef(StartReference::Now as i32))
+        );
+        let Some(passing_request::Cmd::Get(history)) = history_request().cmd else {
+            panic!()
+        };
+        assert_eq!(
+            history.start,
+            Some(Start::StartRef(
+                StartReference::BeginningOfCurrentFile as i32
+            ))
+        );
+        assert_eq!(
+            history.end,
+            Some(End::EndRef(EndReference::UntilStopped as i32))
         );
         assert_eq!(
             command.end,

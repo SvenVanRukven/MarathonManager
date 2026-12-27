@@ -34,6 +34,7 @@ struct RiderForm {
     bib: String,
     name: String,
     club: String,
+    category: String,
     chip: String,
     signed: bool,
     competition: bool,
@@ -71,6 +72,7 @@ impl DeskApp {
                 bib: r.bib.clone(),
                 name: r.name.clone(),
                 club: r.club.clone(),
+                category: r.category.clone(),
                 chip: r.transponder.clone().unwrap_or_default(),
                 signed: r.signed_on,
                 competition: r.competition,
@@ -202,7 +204,8 @@ impl DeskApp {
                     } else {
                         &[
                             ("Been", 55.),
-                            ("Naam", 126.),
+                            ("Cat.", 72.),
+                            ("Naam", 110.),
                             ("Relnr.", 83.),
                             ("Transponder", 110.),
                             ("Getekend", 83.),
@@ -247,6 +250,7 @@ impl DeskApp {
                                 .unwrap_or_default();
                             vec![
                                 r.bib.clone(),
+                                r.category.clone(),
                                 self.rider_name(&r.name),
                                 r.relnr.clone(),
                                 chip,
@@ -478,6 +482,7 @@ impl DeskApp {
                                 bib: rider.bib,
                                 name: rider.name,
                                 club: rider.club,
+                                category: rider.category,
                                 transponder: rider.transponder,
                                 signed_on: true,
                                 competition: true,
@@ -496,7 +501,7 @@ impl DeskApp {
                                 format!("Vantage: {added} rijders ingelezen.")
                             } else {
                                 format!(
-                                    "Vantage: {added} rijders ingelezen, {skipped} overgeslagen omdat relatienummer, beennummer of transponder al in gebruik is."
+                                    "Vantage: {added} rijders ingelezen, {skipped} overgeslagen omdat relatienummer, transponder, of beennummer in dezelfde categorie al in gebruik is."
                                 )
                             });
                         }
@@ -551,6 +556,7 @@ impl DeskApp {
         if !pull {
             field(ui, "Naam", &mut f.name, "Voor- en achternaam");
             field(ui, "Club", &mut f.club, "Vereniging");
+            field(ui, "Categorie", &mut f.category, "Bijv. Dames of Heren");
         }
         field(ui, "Transponders", &mut f.chip, "Bijv. T001, T101");
         if !pull {
@@ -576,6 +582,7 @@ impl DeskApp {
                     bib: f.bib.clone(),
                     name: f.name.clone(),
                     club: f.club.clone(),
+                    category: f.category.clone(),
                     transponder: Some(f.chip.clone()),
                     signed_on: f.signed,
                     competition: f.competition,
@@ -592,6 +599,7 @@ impl DeskApp {
                                 bib: Some(input.bib),
                                 name: Some(input.name),
                                 club: Some(input.club),
+                                category: Some(input.category),
                                 transponder: input.transponder,
                                 signed_on: Some(input.signed_on),
                                 competition: Some(input.competition),

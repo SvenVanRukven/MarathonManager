@@ -125,14 +125,43 @@ pub enum DecoderEvent {
     Closed(String),
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum FeedCommand {
+    /// Ask a feed that can replay stored passings to send them again.
+    History { seconds_before_now: u64 },
+}
+
 #[derive(Debug)]
 pub struct DecoderFeed {
     events: mpsc::Receiver<DecoderEvent>,
     task: tokio::task::JoinHandle<()>,
+    commands: Option<mpsc::Sender<FeedCommand>>,
 }
 
 impl DecoderFeed {
     fn spawn<F>(handle: &Handle, reader: impl FnOnce(mpsc::Sender<DecoderEvent>) -> F) -> Self
+    where
+        F: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    {
+        Self::spawn_with(handle, None, reader)
+    }
+
+    fn spawn_commands<F>(
+        handle: &Handle,
+        reader: impl FnOnce(mpsc::Sender<DecoderEvent>, mpsc::Receiver<FeedCommand>) -> F,
+    ) -> Self
+    where
+        F: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    {
+        let (commands, inbox) = mpsc::channel(4);
+        Self::spawn_with(handle, Some(commands), move |tx| reader(tx, inbox))
+    }
+
+    fn spawn_with<F>(
+        handle: &Handle,
+        commands: Option<mpsc::Sender<FeedCommand>>,
+        reader: impl FnOnce(mpsc::Sender<DecoderEvent>) -> F,
+    ) -> Self
     where
         F: std::future::Future<Output = Result<(), String>> + Send + 'static,
     {
@@ -143,7 +172,24 @@ impl DecoderFeed {
                 let _ = tx.send(DecoderEvent::Closed(reason)).await;
             }
         });
-        Self { events, task }
+        Self {
+            events,
+            task,
+            commands,
+        }
+    }
+
+    /// Returns false when this feed cannot ask the source for earlier passings.
+    pub fn request_history(&self, seconds_before_now: u64) -> bool {
+        self.commands.as_ref().is_some_and(|commands| {
+            commands
+                .try_send(FeedCommand::History { seconds_before_now })
+                .is_ok()
+        })
+    }
+
+    pub fn can_request_history(&self) -> bool {
+        self.commands.is_some()
     }
 
     pub fn try_recv(&mut self) -> Result<DecoderEvent, mpsc::error::TryRecvError> {

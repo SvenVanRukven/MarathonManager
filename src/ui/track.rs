@@ -517,6 +517,7 @@ mod tests {
             name: "Testnaam".into(),
             relnr: "intern".into(),
             club: String::new(),
+            category: String::new(),
             transponder: None,
             signed_on: true,
             competition: true,

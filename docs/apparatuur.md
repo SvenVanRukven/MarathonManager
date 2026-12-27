@@ -5,7 +5,7 @@ De desk telt ronden op **één finishlus**. Kies bij **Tijdwaarneming** één br
 1. Laad het evenement, controleer de transponders bij **Deelnemers** en zet de desk op **Actief**.
 2. Kies **Wedstrijd → Begin · Verwerken**. Verbind de hardware nu al, vóór **Start**. De simulator gebruikt juist tijden vanaf **Start**.
 3. Controleer de **tijd en tijdzone** van pc, decoder en server. Kies een echte finishlus, nooit een tussenpunt. Laat een bekende chip passeren en controleer **Laatste doorkomsten**. Vóór de start en tijdens een pauze telt de desk geen ronden.
-4. Druk op **Start**. Controleer dat één passage precies één geldige meting oplevert. Bij een verbroken verbinding: controleer de bron, verbind opnieuw en vergelijk met de registratie van de tijdwaarnemer. Deze hardware-ingangen vragen geen oude metingen op. Corrigeer ontbrekende ronden pas na controle.
+4. Druk op **Start**. Controleer dat één passage precies één geldige meting oplevert. Bij een verbroken verbinding: controleer de bron, verbind opnieuw en vergelijk met de registratie van de tijdwaarnemer. **Alle passings ophalen** werkt voor de simulator, Ubidium en X2. AMM Converter en de JSONL-bridge sturen alleen wat het andere programma doorgeeft. Corrigeer ontbrekende ronden pas na controle.
 
 ## AMB / ProChip via AMM Converter
 
@@ -15,6 +15,7 @@ Gebruik een door [AMM Converter ondersteunde decoder](https://www.ammconverter.e
 - Vul **Finishlus-ID** exact in als de converter `loop_id` meestuurt. Laat het alleen leeg voor een specifieke finishbron zonder lus-ID. Andere lussen tellen niet. Als de ingestelde en ontvangen aanwezigheid van een lus-ID niet overeenkomen, stopt de invoer met een melding.
 - **Verbonden** bevestigt de WebSocket, niet de verbinding tussen converter en decoder. De desk verwerkt [PASSING-berichten](https://www.ammconverter.eu/docs/decoders/amb/) met `transponder` (anders `tran_code`), een absolute `utc_time` of `rtc_time` met tijdzone, en optioneel `decoder_id`, `hits` en `strength`. Gebruik dezelfde chipnotatie bij **Deelnemers**. Een bericht mag maximaal 4096 bytes zijn.
 - De desk leest geen ruwe P3-pakketten. De afzonderlijke **JSONL-bridge** blijft bruikbaar voor eigen apparatuur met [dit formaat](../samples/decoder.jsonl). Verbind nooit de bridge- of simulatorinvoer met een ruwe decoderpoort.
+- AMM Converter en de JSONL-bridge sturen alleen wat het andere programma doorgeeft. Die bronnen kunnen geen eerdere passings opvragen. Controleer een onderbreking dan zelf. De simulator kan de eigen geschiedenis wel opnieuw ophalen.
 
 ## RACE RESULT Ubidium
 
@@ -22,7 +23,7 @@ Kies **Ubidium** en vul het IP-adres of de hostnaam van het apparaat, de gRPC-po
 
 - Kies de **Finishingang** met de exacte naam van de ingang (`src.input`) of geef een **Actieve lus-ID** op. Vul beide alleen in als beide moeten overeenkomen. Passieve transponders hebben geen actieve lus: vul daarvoor alleen de finishingang in.
 - Gebruik `transponder.id` bij **Deelnemers**. De desk verwerkt de UTC-tijd van de [passage](https://www.raceresult.com/en/support/kb?id=33069), niet het tijdstip van ontvangst. Een markering telt nooit als ronde. Herhaalde meldingen met hetzelfde apparaat-ID en passage-ID tellen maar één keer in de wedstrijd.
-- **Verbinden** opent uitsluitend een abonnement op nieuwe metingen. De desk bedient geen knoppen van het apparaat, maakt geen nieuw bestand en wijzigt geen instellingen of tijden. Bij een onderbreking moet je metingen uit de ontbrekende periode afzonderlijk controleren.
+- **Verbinden** opent eerst een abonnement op nieuwe metingen. **Alle passings ophalen** vraagt daarna het huidige Ubidium-bestand opnieuw op en blijft luisteren. De desk telt alleen doorkomsten vanaf Start en slaat een al ontvangen passage-ID over. De desk bedient geen knoppen van het apparaat, maakt geen nieuw bestand en wijzigt geen instellingen of tijden.
 
 ## MYLAPS X2 Server via de eigen SDK-installatie
 
@@ -40,6 +41,7 @@ Pas de paden aan. Kies `-A x64` voor een 64-bits SDK. Maak de bijbehorende SDK-r
 1. Kies **X2 SDK → SDK-lezer kiezen…** en selecteer de zelfgebouwde `marathon-x2.exe` of `marathon-x2`. Controleer het getoonde pad. Dit programma krijgt je aanmeldgegevens: kies nooit een onbekend bestand.
 2. Vul de **X2-server**, **Finishlus-ID**, **X2-gebruiker** en het wachtwoord in. Het wachtwoord gaat alleen via de invoerpijp naar de gekozen lezer. De desk schrijft het niet naar schijf, de opdrachtregel, logboeken of de database.
 3. Gebruik bij de rijders het numerieke `transponderid`. De desk accepteert alleen de gekozen `loopid` en gebruikt de UTC-tijd van de doorkomst, niet de ontvangsttijd. Deze lezer levert geen hits of signaalsterkte; die velden zijn nul. Een niet-gesynchroniseerde verbinding wordt niet gestart. Een verschil van meer dan vijf seconden tussen server en desk blokkeert de aanmelding; dat is een grove controle, geen kalibratie.
+4. **Alle passings ophalen** vraagt de X2-server om passings vanaf de wedstrijdstart, of vanaf het laatste uur als de klok nog niet loopt. Al ontvangen doorkomsten blijven één keer staan. Bouw de lezer opnieuw als je een oudere `marathon-x2` gebruikt.
 
 De X2-proceskoppeling wordt getest met een lokale testimplementatie van de callbacks, niet met de distributie van de leverancier. Controleer de echte SDK-versie, architectuur, kloksynchronisatie en proefpassages op de baan voordat je deze ingang inzet.
 

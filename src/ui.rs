@@ -53,6 +53,7 @@ enum Dialog {
     Passing { rider: Uuid, id: i64, exclude: bool },
     Finish,
     Sprint,
+    Log(i64),
     Hide,
     StopPublishing,
 }
@@ -517,7 +518,9 @@ impl DeskApp {
                         self.rider_dialog(ui, dialog)
                     }
                     Dialog::Vantage => self.vantage_dialog(ui),
-                    Dialog::Finish | Dialog::Sprint => self.race_dialog(ui, dialog),
+                    Dialog::Finish | Dialog::Sprint | Dialog::Log(_) => {
+                        self.race_dialog(ui, dialog)
+                    }
                     Dialog::Passing { rider, id, exclude } => {
                         self.passing_dialog(ui, rider, id, exclude)
                     }

@@ -33,6 +33,7 @@ pub struct UnknownChipRow {
 pub struct ParticipantRow {
     pub relnr: String,
     pub bib: String,
+    pub category: String,
     pub name: String,
     pub laps: i32,
     pub time: String,
@@ -114,6 +115,7 @@ pub fn participant_rows(
             ParticipantRow {
                 relnr: rider.relnr.clone(),
                 bib: rider.bib.clone(),
+                category: rider.category.clone(),
                 name: rider.name.clone(),
                 laps: live.map(|row| row.laps).unwrap_or(0),
                 time: place.map(|row| row.time.clone()).unwrap_or_default(),
@@ -139,13 +141,14 @@ pub fn participant_rows(
 
 pub fn stand_export(rows: &[ParticipantRow]) -> String {
     let mut out = String::from(
-        "Relnr.\tBeennr.\tNaam\tRonde\tTijd\tGroep\tStatus\tGetekend\tComp.\tLaatst gezien\tKop\tInt\tLaatste\tSnelste\n",
+        "Relnr.\tBeennr.\tCategorie\tNaam\tRonde\tTijd\tGroep\tStatus\tGetekend\tComp.\tLaatst gezien\tKop\tInt\tLaatste\tSnelste\n",
     );
     for row in rows {
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             row.relnr,
             row.bib,
+            row.category,
             row.name,
             row.laps,
             row.time,
@@ -198,6 +201,7 @@ mod tests {
             bib: "1".into(),
             name: "Anna".into(),
             club: String::new(),
+            category: String::new(),
             transponder: Some(chip.into()),
             signed_on,
             competition: true,
@@ -211,6 +215,7 @@ mod tests {
             bib: "1".into(),
             name: "Anna".into(),
             club: String::new(),
+            category: String::new(),
             transponder: Some("1001".into()),
             signed_on: true,
             competition: true,

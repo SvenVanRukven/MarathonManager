@@ -30,10 +30,17 @@ impl X2Source {
         {
             return Err("Vul een geldige X2-gebruikersnaam en een wachtwoord in.");
         }
-        Ok(DecoderFeed::spawn(runtime, |tx| self.read(password, tx)))
+        Ok(DecoderFeed::spawn_commands(runtime, |tx, commands| {
+            self.read(password, tx, commands)
+        }))
     }
 
-    async fn read(self, password: String, tx: mpsc::Sender<DecoderEvent>) -> Result<(), String> {
+    async fn read(
+        self,
+        password: String,
+        tx: mpsc::Sender<DecoderEvent>,
+        mut commands: mpsc::Receiver<FeedCommand>,
+    ) -> Result<(), String> {
         let mut command = Command::new(&self.reader);
         command
             .kill_on_drop(true)
@@ -68,10 +75,6 @@ impl X2Source {
                     .await
                     .map_err(|_| "X2-lezer niet beschikbaar.")?;
             }
-            input
-                .shutdown()
-                .await
-                .map_err(|_| "X2-lezer niet beschikbaar.")?;
             read_line(&mut output, &mut line).await?;
             let status =
                 std::str::from_utf8(&line).map_err(|_| "Ongeldig antwoord van de X2-lezer.")?;
@@ -96,14 +99,31 @@ impl X2Source {
         if tx.send(DecoderEvent::Connected).await.is_err() {
             return Ok(());
         }
-        loop {
-            read_line(&mut output, &mut line).await?;
-            if let Some(input) = passing(&line, self.finish_loop)? {
-                if tx.send(DecoderEvent::Passing(input)).await.is_err() {
-                    return Ok(());
+        // Keep stdin reads uncancellable. A history request only writes RESEND.
+        let writer = tokio::spawn(async move {
+            while let Some(FeedCommand::History { seconds_before_now }) = commands.recv().await {
+                if input
+                    .write_all(format!("RESEND {seconds_before_now}\n").as_bytes())
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let result = async {
+            loop {
+                read_line(&mut output, &mut line).await?;
+                if let Some(crossing) = passing(&line, self.finish_loop)? {
+                    if tx.send(DecoderEvent::Passing(crossing)).await.is_err() {
+                        return Ok(());
+                    }
                 }
             }
         }
+        .await;
+        writer.abort();
+        result
     }
 }
 

@@ -90,6 +90,7 @@ pub struct EngineRider {
     pub bib: String,
     pub name: String,
     pub club: String,
+    pub category: String,
     pub transponder: Option<String>,
     pub signed_on: bool,
     pub competition: bool,
@@ -169,6 +170,7 @@ pub struct StandRow {
     pub rider_id: Uuid,
     pub relnr: String,
     pub bib: String,
+    pub category: String,
     pub name: String,
     pub laps: i32,
     pub time: String,
@@ -227,6 +229,7 @@ impl RaceEngine {
                 bib: rider.bib.clone(),
                 name: rider.name.clone(),
                 club: rider.club.clone(),
+                category: rider.category.clone(),
                 transponder: rider.transponder.clone(),
                 signed_on: rider.signed_on,
                 competition: rider.competition,
@@ -614,6 +617,7 @@ impl RaceEngine {
                 rider_id: rider.id,
                 relnr: rider.relnr.clone(),
                 bib: rider.bib.clone(),
+                category: rider.category.clone(),
                 name: rider.name.clone(),
                 laps: rider.laps,
                 time: format_ms(self.rider_elapsed_ms(rider)),
@@ -723,6 +727,8 @@ impl RaceEngine {
             .cmp(&ra.laps)
             .then_with(|| time_key(ra.lap_reached_at).cmp(&time_key(rb.lap_reached_at)))
             .then_with(|| ra.bib.cmp(&rb.bib))
+            .then_with(|| ra.category.cmp(&rb.category))
+            .then_with(|| ra.relnr.cmp(&rb.relnr))
     }
 
     fn compare_stand(ra: &EngineRider, rb: &EngineRider) -> std::cmp::Ordering {
@@ -734,6 +740,44 @@ impl RaceEngine {
             })
             .then_with(|| time_key(ra.lap_reached_at).cmp(&time_key(rb.lap_reached_at)))
             .then_with(|| ra.bib.cmp(&rb.bib))
+            .then_with(|| ra.category.cmp(&rb.category))
+            .then_with(|| ra.relnr.cmp(&rb.relnr))
+    }
+
+    /// Finish every rider still racing who has reached `lap`. Riders below that
+    /// lap stay in the race. The race closes when nobody eligible remains.
+    pub fn finish_ronde(&mut self, lap: i32, now: DateTime<Utc>) -> Result<(), EngineError> {
+        if !matches!(
+            self.phase,
+            RacePhase::Started | RacePhase::Paused | RacePhase::Begun
+        ) {
+            return Err(EngineError::Invalid(
+                "Finish ronde kan tijdens de wedstrijd".into(),
+            ));
+        }
+        if lap < 1 {
+            return Err(EngineError::Invalid(
+                "Vul een finishronde van minstens 1 in.".into(),
+            ));
+        }
+        let now = self.control_time(now);
+        let mut order: Vec<Uuid> = self
+            .riders
+            .iter()
+            .filter(|rider| rider.status.racing() && rider.laps >= lap)
+            .map(|rider| rider.id)
+            .collect();
+        if order.is_empty() {
+            return Err(EngineError::Invalid(
+                "Geen rijder heeft deze ronde al bereikt.".into(),
+            ));
+        }
+        order.sort_by(|a, b| self.compare_progress(*a, *b));
+        for rider_id in order {
+            self.mark_finish(rider_id, now, RiderStatus::Finish);
+        }
+        self.close_if_nobody_racing(now);
+        Ok(())
     }
 }
 
@@ -864,6 +908,7 @@ mod tests {
             bib: bib.to_string(),
             name: format!("Rijder {bib}"),
             club: String::new(),
+            category: String::new(),
             transponder: Some(chip.to_string()),
             signed_on: true,
             competition: true,
@@ -1059,5 +1104,29 @@ mod tests {
             Some(2)
         );
         assert_eq!(race.phase, RacePhase::Finished);
+    }
+
+    #[test]
+    fn finish_ronde_closes_only_riders_who_reached_that_lap() {
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 23, 18, 0, 0).unwrap();
+        let mut race = engine(10);
+        race.begin(t0).unwrap();
+        race.start(t0).unwrap();
+        race.apply_passing(&passing("1001", t0 + Duration::seconds(30)));
+        race.apply_passing(&passing("1002", t0 + Duration::seconds(31)));
+        race.apply_passing(&passing("1001", t0 + Duration::seconds(60)));
+        race.finish_ronde(2, t0 + Duration::seconds(61)).unwrap();
+        assert_eq!(
+            race.riders.iter().find(|r| r.bib == "1").unwrap().status,
+            RiderStatus::Finish
+        );
+        assert!(race
+            .riders
+            .iter()
+            .find(|r| r.bib == "2")
+            .unwrap()
+            .status
+            .racing());
+        assert_eq!(race.phase, RacePhase::Started);
     }
 }

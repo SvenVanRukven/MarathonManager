@@ -31,6 +31,7 @@ pub struct StartRider {
     pub bib: String,
     pub name: String,
     pub club: String,
+    pub category: String,
     pub transponder: Option<String>,
 }
 
@@ -63,6 +64,8 @@ struct VenueDto {
 
 #[derive(Deserialize)]
 struct CompetitorGroup {
+    #[serde(default, alias = "groupName", alias = "title", alias = "description")]
+    name: Option<String>,
     competitors: Option<Vec<CompetitorDto>>,
 }
 
@@ -80,6 +83,13 @@ struct CompetitorDto {
     transponder1: Option<String>,
     #[serde(rename = "transponder2")]
     transponder2: Option<String>,
+    #[serde(
+        default,
+        alias = "contestName",
+        alias = "groupName",
+        alias = "category"
+    )]
+    category: Option<String>,
     status: Option<i64>,
 }
 
@@ -163,11 +173,12 @@ impl Session {
             .await?;
         let mut riders = Vec::new();
         for group in groups {
+            let group_name = group.name.unwrap_or_default();
             for competitor in group.competitors.unwrap_or_default() {
                 if competitor.status != Some(1) {
                     continue;
                 }
-                if let Some(rider) = start_rider(competitor) {
+                if let Some(rider) = start_rider(competitor, &group_name) {
                     riders.push(rider);
                 }
             }
@@ -202,7 +213,7 @@ impl Session {
     }
 }
 
-fn start_rider(competitor: CompetitorDto) -> Option<StartRider> {
+fn start_rider(competitor: CompetitorDto, group_name: &str) -> Option<StartRider> {
     let relnr = competitor.license_key?.trim().to_owned();
     let name = competitor.full_name?.trim().to_owned();
     let bib = competitor.start_number?.to_string();
@@ -215,6 +226,13 @@ fn start_rider(competitor: CompetitorDto) -> Option<StartRider> {
         .map(|chip| chip.trim().to_owned())
         .filter(|chip| !chip.is_empty())
         .collect();
+    let category = competitor
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(group_name.trim())
+        .to_owned();
     Some(StartRider {
         relnr,
         bib,
@@ -224,6 +242,7 @@ fn start_rider(competitor: CompetitorDto) -> Option<StartRider> {
             .unwrap_or_default()
             .trim()
             .to_owned(),
+        category,
         transponder: if chips.is_empty() {
             None
         } else {
@@ -265,18 +284,23 @@ mod tests {
 
     #[test]
     fn confirmed_status_maps_license_name_bib_and_both_chips() {
-        let rider = start_rider(CompetitorDto {
-            license_key: Some("12345678".into()),
-            full_name: Some("Anna de Vries".into()),
-            start_number: Some(12),
-            club_full_name: Some("IJC Test".into()),
-            transponder1: Some("AB-10001".into()),
-            transponder2: Some("AB-10002".into()),
-            status: Some(1),
-        })
+        let rider = start_rider(
+            CompetitorDto {
+                license_key: Some("12345678".into()),
+                full_name: Some("Anna de Vries".into()),
+                start_number: Some(12),
+                club_full_name: Some("IJC Test".into()),
+                transponder1: Some("AB-10001".into()),
+                transponder2: Some("AB-10002".into()),
+                category: None,
+                status: Some(1),
+            },
+            "Dames",
+        )
         .unwrap();
         assert_eq!(rider.relnr, "12345678");
         assert_eq!(rider.bib, "12");
+        assert_eq!(rider.category, "Dames");
         assert_eq!(rider.transponder.as_deref(), Some("AB-10001, AB-10002"));
     }
 
@@ -303,7 +327,7 @@ mod tests {
                     } else if request.contains("/competitors") {
                         (
                             "200 OK",
-                            r#"[{"competitors":[{"licenseKey":"12345678","fullName":"Anna de Vries","startNumber":12,"clubFullName":"IJC Test","transponder1":"AB-10001","transponder2":"AB-10002","status":1},{"licenseKey":"87654321","fullName":"Reserve","startNumber":13,"status":0}]}]"#,
+                            r#"[{"name":"Dames","competitors":[{"licenseKey":"12345678","fullName":"Anna de Vries","startNumber":12,"clubFullName":"IJC Test","transponder1":"AB-10001","transponder2":"AB-10002","status":1},{"licenseKey":"87654321","fullName":"Reserve","startNumber":13,"status":0}]},{"name":"Heren","competitors":[{"licenseKey":"22345678","fullName":"Bram de Vries","startNumber":12,"clubFullName":"IJC Test","transponder1":"AB-10003","status":1}]}]"#,
                         )
                     } else {
                         ("404 Not Found", "{}")
@@ -324,7 +348,10 @@ mod tests {
         assert_eq!(competitions.len(), 1);
         assert_eq!(competitions[0].venue, "Thialf");
         let riders = session.confirmed_riders(&competitions[0].id).await.unwrap();
-        assert_eq!(riders.len(), 1);
+        assert_eq!(riders.len(), 2);
         assert_eq!(riders[0].name, "Anna de Vries");
+        assert_eq!(riders[0].category, "Dames");
+        assert_eq!(riders[1].bib, "12");
+        assert_eq!(riders[1].category, "Heren");
     }
 }

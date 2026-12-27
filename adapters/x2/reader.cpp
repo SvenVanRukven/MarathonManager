@@ -3,13 +3,16 @@
 // https://developer.mylaps.com/sdkdoc/sdk_resenddata.html
 // All vendor types, calling conventions and clock units come from the
 // operator's installed SDK. No vendor code or network protocol is embedded.
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <mutex>
 #include <string>
+#include <thread>
 
 #include <MylapsSDK.h>
 
@@ -61,10 +64,32 @@ void STDCALL on_passings(mta_eventdata_handle_t, MDP_NOTIFY_TYPE change,
     }
     if (std::fflush(stdout) != 0) session.failed = true;
 }
+
+bool subscribe_live(Session& session) {
+    session.live = mta_eventdata_handle_alloc_live(session.server, &session);
+    if (!session.live) return false;
+    mta_notify_passing(session.live, on_passings);
+    return mta_eventdata_subscribe(session.live, mtaPassing, 0, false);
+}
+
+bool subscribe_history(Session& session, uint64_t seconds_before_now) {
+    if (session.live) {
+        mta_eventdata_handle_dealloc(session.server, session.live);
+        session.live = nullptr;
+    }
+    const auto now = mta_time_get_utc(session.server);
+    const auto back = static_cast<mdp_time_t>(seconds_before_now) * MDP_SECOND;
+    const auto from = now > back ? now - back : 1;
+    session.live = mta_eventdata_handle_alloc_live_with_resend(session.server, from, &session);
+    if (!session.live) return false;
+    mta_notify_passing(session.live, on_passings);
+    return mta_eventdata_subscribe(session.live, mtaPassing, UINT32_MAX, false);
+}
 } // namespace
 
 int main() {
     // The desktop supplies these four lines over stdin, never as arguments.
+    // Later RESEND lines ask the same process for passings since a moment before now.
     Session session;
     std::string host, user, password, loop;
     if (!std::getline(std::cin, host) || !std::getline(std::cin, user) ||
@@ -84,17 +109,50 @@ int main() {
         mdp_sdk_messagequeue_process(session.sdk, true, MDP_SECOND / 10);
     }
 
-    session.live = mta_eventdata_handle_alloc_live(session.server, &session);
-    if (!session.live) return 5;
-    mta_notify_passing(session.live, on_passings);
-    if (!mta_eventdata_subscribe(session.live, mtaPassing, 0, false)) return 6;
+    if (!subscribe_live(session)) return 5;
     char utc[32];
     if (!timestamp(mta_time_get_utc(session.server), utc)) return 7;
     std::printf("X2-READY %s\n", utc);
     std::fflush(stdout);
+
+    std::mutex pending_lock;
+    uint64_t pending_seconds = 0;
+    std::atomic<bool> pending{false};
+    std::atomic<bool> stop{false};
+    std::thread commands([&] {
+        std::string line;
+        while (!stop && std::getline(std::cin, line)) {
+            constexpr char prefix[] = "RESEND ";
+            if (line.rfind(prefix, 0) != 0) continue;
+            uint64_t seconds = 0;
+            const char* first = line.data() + sizeof(prefix) - 1;
+            const char* last = line.data() + line.size();
+            const auto parsed_seconds = std::from_chars(first, last, seconds);
+            if (parsed_seconds.ec != std::errc{} || parsed_seconds.ptr != last || seconds == 0) {
+                continue;
+            }
+            std::lock_guard<std::mutex> guard(pending_lock);
+            pending_seconds = seconds;
+            pending = true;
+        }
+    });
+
     while (!session.failed && mta_is_connected(session.server) &&
            mta_is_authenticated(session.server) && mta_time_is_synced(session.server)) {
+        if (pending.exchange(false)) {
+            uint64_t seconds = 0;
+            {
+                std::lock_guard<std::mutex> guard(pending_lock);
+                seconds = pending_seconds;
+            }
+            if (!subscribe_history(session, seconds)) {
+                session.failed = true;
+                break;
+            }
+        }
         mdp_sdk_messagequeue_process(session.sdk, true, MDP_SECOND / 10);
     }
+    stop = true;
+    commands.detach();
     return session.failed ? 8 : 0;
 }

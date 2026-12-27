@@ -413,6 +413,7 @@ mod tests {
             bib: bib.into(),
             name: if bib == "41" { "Zoë|A\r\nB" } else { "Naam" }.into(),
             club: "private-club".into(),
+            category: String::new(),
             transponder: Some("private-chip".into()),
             signed_on: bib != "unsigned",
             competition: bib != "guest",

@@ -366,6 +366,7 @@ impl DeskApp {
                                 bib: (i + 1).to_string(),
                                 name: ["Anna", "Bram", "Cas", "Daan", "Eva"][i].into(),
                                 club: "Oefenteam".into(),
+                                category: String::new(),
                                 transponder: Some(r.transponder.clone()),
                                 signed_on: true,
                                 competition: true,

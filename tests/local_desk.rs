@@ -43,6 +43,7 @@ fn rider(n: i32) -> NewRider {
         bib: n.to_string(),
         name: format!("Rijder {n}"),
         club: String::new(),
+        category: String::new(),
         transponder: Some((1000 + n).to_string()),
         signed_on: true,
         competition: true,
@@ -596,6 +597,7 @@ async fn vantage_import_adds_new_riders_and_skips_existing_numbers() -> Result<(
                 bib: "12".into(),
                 name: "Anna de Vries".into(),
                 club: "IJC Test".into(),
+                category: "Dames".into(),
                 transponder: Some("AB-10001, AB-10002".into()),
                 signed_on: true,
                 competition: true,
@@ -613,5 +615,87 @@ async fn vantage_import_adds_new_riders_and_skips_existing_numbers() -> Result<(
     assert_eq!(imported.bib, "12");
     assert_eq!(imported.name, "Anna de Vries");
     assert_eq!(imported.transponder.as_deref(), Some("AB-10001, AB-10002"));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable pg_virtualenv cluster"]
+async fn shared_bibs_premie_log_and_finish_ronde() -> Result<()> {
+    let mut desk = desk(4, 0).await?;
+    desk.add_rider(NewRider {
+        relnr: "D1".into(),
+        bib: "12".into(),
+        name: "Anna".into(),
+        club: String::new(),
+        category: "Dames".into(),
+        transponder: Some("2001".into()),
+        signed_on: true,
+        competition: true,
+    })
+    .await?;
+    desk.add_rider(NewRider {
+        relnr: "H1".into(),
+        bib: "12".into(),
+        name: "Bram".into(),
+        club: String::new(),
+        category: "Heren".into(),
+        transponder: Some("2002".into()),
+        signed_on: true,
+        competition: true,
+    })
+    .await?;
+    let (added, skipped) = desk
+        .import_riders(vec![NewRider {
+            relnr: "H2".into(),
+            bib: "12".into(),
+            name: "Cas".into(),
+            club: String::new(),
+            category: "Heren".into(),
+            transponder: Some("2003".into()),
+            signed_on: true,
+            competition: true,
+        }])
+        .await?;
+    assert_eq!((added, skipped), (0, 1));
+    desk.process_race().await?;
+    desk.start().await?;
+    let ambiguous = desk.record_sprint(vec!["12".into()]).await;
+    assert!(ambiguous.is_err());
+    desk.record_sprint(vec!["12/Dames".into()]).await?;
+    desk.premie(3).await?;
+    let view = desk.view().await?;
+    let premie = view
+        .race_events
+        .iter()
+        .find(|event| event.event_type == "Premie")
+        .unwrap();
+    desk.update_log(premie.id, "aantal 2").await?;
+    let sprint = view
+        .race_events
+        .iter()
+        .find(|event| event.event_type == "Sprint")
+        .unwrap();
+    desk.delete_log(sprint.id).await?;
+    let after = desk.view().await?;
+    assert!(after.sprints.is_empty());
+    assert!(after
+        .race_events
+        .iter()
+        .any(|event| event.event_type == "Premie" && event.note == "aantal 2"));
+    desk.simulate_passing("2001").await?;
+    desk.finish_ronde(1).await?;
+    let finished = desk.view().await?;
+    let anna = finished
+        .race_riders
+        .iter()
+        .find(|rider| rider.relnr == "D1")
+        .unwrap();
+    let bram = finished
+        .race_riders
+        .iter()
+        .find(|rider| rider.relnr == "H1")
+        .unwrap();
+    assert!(!anna.status.racing());
+    assert!(bram.status.racing());
     Ok(())
 }
