@@ -62,14 +62,18 @@ fn run() -> anyhow::Result<()> {
         Ok::<_, marathon_manager::db::StoreError>(store)
     })?;
 
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/marathon-manager.png"))
-        .map_err(|error| anyhow::anyhow!("Kan het programmapictogram niet laden: {error}"))?;
+    // Wayland ignores the window bitmap and looks up `<app id>.desktop`.
+    // A 256 px icon is also too large for one X11 request, so the title bar uses 128 px.
+    marathon_manager::desktop::register_linux_desktop();
+    let icon =
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/marathon-manager-128.png"))
+            .map_err(|error| anyhow::anyhow!("Kan het programmapictogram niet laden: {error}"))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1480.0, 920.0])
             .with_min_inner_size([1120.0, 700.0])
             .with_title(concat!("MarathonManager ", env!("CARGO_PKG_VERSION")))
-            .with_app_id("MarathonManager")
+            .with_app_id(marathon_manager::desktop::APP_ID)
             .with_icon(icon),
         ..Default::default()
     };

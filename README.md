@@ -24,6 +24,7 @@ Extract the entire ZIP and open a terminal **inside `marathon-manager`**, next t
 ./scripts/run.sh --setup    # first use: dependencies, local PostgreSQL, then the app
 ./scripts/run.sh            # subsequent launches: no package changes or sudo
 ./scripts/install-desktop.sh  # menu entry and desktop shortcut for this folder
+# Starting the desk also registers marathon-manager.desktop, so Wayland can show the window and taskbar icon.
 ```
 
 Use `./scripts/run.sh --setup --dry-run` to preview the package list without changing anything or launching. `./scripts/setup-postgres.sh` installs and prepares **only PostgreSQL**, without opening the desk. If extraction stripped permissions, run `chmod +x scripts/*.sh marathon-manager` in the download. Earlier ZIPs without a launcher can run `./marathon-manager` directly once PostgreSQL is configured.

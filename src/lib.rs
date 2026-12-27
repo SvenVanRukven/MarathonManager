@@ -2,6 +2,7 @@ mod boards;
 pub mod db;
 pub mod deelnemers;
 pub mod desk;
+pub mod desktop;
 pub mod engine;
 pub mod export;
 pub mod live;
