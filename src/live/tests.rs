@@ -306,3 +306,13 @@ async fn publish_retry_coalescing_and_confirmed_hide_need_no_login() {
     .await
     .unwrap();
 }
+
+#[test]
+fn built_in_live_settings_unscramble_to_a_publishable_project() {
+    let url = crate::live::project_url();
+    let key = crate::live::publishable_key();
+    assert!(url.starts_with("https://") && url.ends_with(".supabase.co"));
+    assert!(key.starts_with("sb_publishable_"));
+    assert!(!include_str!("mod.rs").contains(url));
+    assert!(!include_str!("mod.rs").contains(key));
+}

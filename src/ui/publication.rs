@@ -1,6 +1,6 @@
 use super::*;
 use crate::live::{
-    self, venue_index, Board, Publisher, Snapshot, Status, PROJECT_URL, PUBLISHABLE_KEY,
+    self, project_url, publishable_key, venue_index, Board, Publisher, Snapshot, Status,
 };
 
 #[derive(Default)]
@@ -123,7 +123,7 @@ impl LiveControls {
         self.error = None;
         self.pending = Some(rx);
         runtime.spawn(async move {
-            let _ = tx.send(Board::connect(PROJECT_URL, PUBLISHABLE_KEY).await);
+            let _ = tx.send(Board::connect(project_url(), publishable_key()).await);
         });
     }
 

@@ -5,6 +5,7 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -16,8 +17,39 @@ pub use api::{Board, Error, Venue};
 pub use snapshot::{average_kmh, Snapshot};
 
 /// Built-in Live Marathon project. The desk does not ask for these values.
-pub const PROJECT_URL: &str = "https://scrambled.invalid";
-pub const PUBLISHABLE_KEY: &str = "sb_publishable_scrambled";
+/// The repository stores them scrambled. The desk unscrambles them at startup.
+const SCRAMBLE: &[u8] = &[
+    0x5a, 0xc3, 0x17, 0x8e, 0x41, 0xb6, 0x2d, 0xf0, 0x69, 0x1c, 0xa4, 0x73,
+];
+const PROJECT_URL_SCRAMBLED: &[u8] = &[
+    0x32, 0xb7, 0x63, 0xfe, 0x32, 0x8c, 0x02, 0xdf, 0x01, 0x73, 0xc3, 0x19, 0x36, 0xb3, 0x78, 0xeb,
+    0x2b, 0xd3, 0x57, 0x9b, 0x0a, 0x6d, 0xd0, 0x1d, 0x30, 0xb7, 0x7d, 0xf9, 0x6f, 0xc5, 0x58, 0x80,
+    0x08, 0x7e, 0xc5, 0x00, 0x3f, 0xed, 0x74, 0xe1,
+];
+const PUBLISHABLE_KEY_SCRAMBLED: &[u8] = &[
+    0x29, 0xa1, 0x48, 0xfe, 0x34, 0xd4, 0x41, 0x99, 0x1a, 0x74, 0xc5, 0x11, 0x36, 0xa6, 0x48, 0xea,
+    0x10, 0xc3, 0x63, 0x82, 0x18, 0x2b, 0xd4, 0x18, 0x1f, 0x95, 0x7a, 0xc0, 0x00, 0xd2, 0x1b, 0x82,
+    0x24, 0x48, 0x97, 0x34, 0x1b, 0x9c, 0x67, 0xdd, 0x02, 0xc1, 0x59, 0xdd, 0x0c, 0x6f,
+];
+
+pub fn project_url() -> &'static str {
+    static URL: OnceLock<String> = OnceLock::new();
+    URL.get_or_init(|| unscramble(PROJECT_URL_SCRAMBLED))
+}
+
+pub fn publishable_key() -> &'static str {
+    static KEY: OnceLock<String> = OnceLock::new();
+    KEY.get_or_init(|| unscramble(PUBLISHABLE_KEY_SCRAMBLED))
+}
+
+fn unscramble(data: &[u8]) -> String {
+    let bytes: Vec<u8> = data
+        .iter()
+        .enumerate()
+        .map(|(index, byte)| byte ^ SCRAMBLE[index % SCRAMBLE.len()])
+        .collect();
+    String::from_utf8(bytes).expect("scrambled live settings")
+}
 
 /// Match the event's baan to one registered live venue, by name or slug.
 pub fn venue_index(venues: &[Venue], event_venue: &str) -> Result<usize, String> {
