@@ -49,6 +49,17 @@ pub(super) struct Timing {
     probe: Option<oneshot::Receiver<String>>,
     delay: String,
     last_read: Option<Instant>,
+    sim_speed: f64,
+}
+
+const SIM_SPEEDS: [f64; 3] = [1., 5., 10.];
+
+fn speed_label(speed: f64) -> String {
+    if (speed - speed.round()).abs() < f64::EPSILON {
+        format!("{}×", speed.round() as i64)
+    } else {
+        format!("{speed}×")
+    }
 }
 
 #[derive(Default)]
@@ -137,6 +148,7 @@ impl Default for Timing {
             probe: None,
             delay: "14".into(),
             last_read: None,
+            sim_speed: 10.,
         }
     }
 }
@@ -157,26 +169,47 @@ impl Timing {
             _ => None,
         }
     }
-    pub fn badge(&self) -> &'static str {
-        if matches!(
+    fn builtin_simulator(&self) -> bool {
+        matches!(
             &self.feed,
             Some(Feed::Simulator {
                 server: Some(_),
                 ..
             })
-        ) {
+        )
+    }
+    pub fn badge(&self) -> String {
+        if self.builtin_simulator() {
             if self.connected {
-                "Simulator 10×"
+                format!("Simulator {}", speed_label(self.sim_speed))
             } else {
-                "Starten…"
+                "Starten…".into()
             }
         } else if self.connected {
-            "Verbonden"
+            "Verbonden".into()
         } else if self.running() {
-            "Verbinden…"
+            "Verbinden…".into()
         } else {
-            "Uit"
+            "Uit".into()
         }
+    }
+    fn set_sim_speed(&mut self, speed: f64) -> Result<(), String> {
+        if !SIM_SPEEDS.contains(&speed) {
+            return Err("Kies 1×, 5× of 10×.".into());
+        }
+        if let Some(Feed::Simulator {
+            server: Some(server),
+            ..
+        }) = &self.feed
+        {
+            server
+                .set_speed(speed)
+                .map_err(|_| "De simulatorsnelheid kon niet worden gewijzigd.".to_string())?;
+        } else if self.running() {
+            return Err("Snelheid geldt alleen voor de simulator van deze desk.".into());
+        }
+        self.sim_speed = speed;
+        Ok(())
     }
     pub fn disconnect(&mut self) {
         self.feed = None;
@@ -228,7 +261,7 @@ impl Timing {
                 if source.port == 5403 {
                     return Err(crate::timing::DecoderConnectError::ProbeOnly.to_string());
                 }
-                Self::simulator(runtime, source, scenario)?
+                Self::simulator(runtime, source, scenario, self.sim_speed)?
             }
             Mode::JsonLines => Feed::Bridge(
                 endpoint()?
@@ -273,10 +306,11 @@ impl Timing {
         runtime: &Runtime,
         source: DecoderSource,
         scenario: Option<Scenario>,
+        speed: f64,
     ) -> Result<Feed, String> {
         let server = if let Some(scenario) = scenario {
             let sim = SimDecoder {
-                speed: 10.,
+                speed,
                 scenario: Some(scenario),
                 ..Default::default()
             };
@@ -709,10 +743,35 @@ impl DeskApp {
                             value.split(',').any(|chip| !chip.trim().is_empty())
                         })
                 });
+                let builtin = self.timing.builtin_simulator();
+                let can_choose_speed = free || builtin;
+                let mut chosen = None;
+                ui.add_enabled_ui(can_choose_speed, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(bold("Snelheid", 13.));
+                        for speed in SIM_SPEEDS {
+                            if tab(ui, speed_label(speed), self.timing.sim_speed == speed)
+                                && self.timing.sim_speed != speed
+                            {
+                                chosen = Some(speed);
+                            }
+                        }
+                    });
+                });
+                if let Some(speed) = chosen {
+                    if let Err(error) = self.timing.set_sim_speed(speed) {
+                        self.error(error);
+                    }
+                }
+                ui.label(hint(if builtin {
+                    "Wissel de snelheid tijdens de wedstrijd. De klok loopt door vanaf de huidige tijd."
+                } else {
+                    "Kies 1×, 5× of 10× voordat je de simulator start."
+                }));
                 if ui
                     .add_enabled(
                         has_chips && ready && free,
-                        action("Start simulator · 10×"),
+                        action("Start simulator"),
                     )
                     .on_disabled_hover_text(
                         "Start de wedstrijd. De simulator gebruikt de transponders van de startlijst.",

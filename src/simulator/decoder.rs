@@ -49,12 +49,69 @@ impl Shared {
     }
 }
 
+/// Race time advances from `race_ms` at `speed` after wall instant `at`.
+/// A speed change reanchors here so the race clock does not jump.
+struct PlaybackClock {
+    race_ms: f64,
+    at: Instant,
+    speed: f64,
+}
+
+impl PlaybackClock {
+    fn race_at(&self, now: Instant) -> f64 {
+        self.race_ms + now.saturating_duration_since(self.at).as_secs_f64() * self.speed * 1000.0
+    }
+
+    fn set_speed(&mut self, speed: f64, now: Instant) {
+        self.race_ms = self.race_at(now);
+        self.at = now;
+        self.speed = speed;
+    }
+}
+
+struct Playback {
+    clock: Mutex<PlaybackClock>,
+    speed: watch::Sender<f64>,
+    last_ms: u64,
+}
+
+impl Playback {
+    fn race_ms(&self) -> f64 {
+        self.clock.lock().unwrap().race_at(Instant::now())
+    }
+
+    fn speed(&self) -> f64 {
+        self.clock.lock().unwrap().speed
+    }
+}
+
 #[must_use = "dropping the handle stops the simulator"]
 pub struct SimDecoderHandle {
     pub addr: SocketAddr,
     shared: Arc<Shared>,
     stop: oneshot::Sender<()>,
-    playback: Option<(Instant, f64)>,
+    playback: Option<Arc<Playback>>,
+}
+
+fn positive_speed(speed: f64) -> io::Result<()> {
+    if speed.is_finite() && speed > 0.0 {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "speed must be finite and positive",
+        ))
+    }
+}
+
+fn wait_until(race_ms: f64, time_ms: u64, speed: f64) -> io::Result<Option<Duration>> {
+    let remaining = time_ms as f64 - race_ms;
+    if remaining <= 0.0 {
+        return Ok(None);
+    }
+    Duration::try_from_secs_f64(remaining / 1000.0 / speed)
+        .map(Some)
+        .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "playback duration out of range"))
 }
 
 impl SimDecoder {
@@ -102,27 +159,60 @@ impl SimDecoder {
 
         let mut tasks = JoinSet::new();
         let start = Instant::now();
-        let playback = (!scheduled.is_empty()).then_some((start, speed));
-        if let Some(last) = scheduled.last() {
-            // Absolute deadlines avoid accumulating scheduler delay over many laps.
-            let deadline = move |ms: u64| {
-                Duration::try_from_secs_f64(ms as f64 / 1000.0 / speed)
-                    .ok()
-                    .and_then(|delay| start.checked_add(delay))
-                    .ok_or_else(|| {
-                        io::Error::new(ErrorKind::InvalidInput, "playback duration out of range")
-                    })
-            };
-            deadline(last.time_ms)?;
+        let playback = if scheduled.is_empty() {
+            None
+        } else {
+            if let Some(last) = scheduled.last() {
+                wait_until(0.0, last.time_ms, speed)?;
+            }
+            let last_ms = scheduled.last().map(|passing| passing.time_ms).unwrap_or(0);
+            let playback = Arc::new(Playback {
+                clock: Mutex::new(PlaybackClock {
+                    race_ms: 0.0,
+                    at: start,
+                    speed,
+                }),
+                speed: watch::channel(speed).0,
+                last_ms,
+            });
             let state = shared.clone();
+            let timeline = playback.clone();
             tasks.spawn(async move {
-                for p in scheduled {
-                    sleep_until(deadline(p.time_ms)?).await;
-                    state.publish(p);
+                let mut changed = timeline.speed.subscribe();
+                let mut next = 0;
+                while next < scheduled.len() {
+                    let time_ms = scheduled[next].time_ms;
+                    loop {
+                        let race_ms = timeline.race_ms();
+                        let speed = timeline.speed();
+                        let Some(wait) = wait_until(race_ms, time_ms, speed)? else {
+                            break;
+                        };
+                        let deadline = Instant::now().checked_add(wait).ok_or_else(|| {
+                            io::Error::new(
+                                ErrorKind::InvalidInput,
+                                "playback duration out of range",
+                            )
+                        })?;
+                        tokio::select! {
+                            _ = sleep_until(deadline) => {}
+                            changed = changed.changed() => {
+                                if changed.is_err() {
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                    let race_ms = timeline.race_ms();
+                    while next < scheduled.len() && scheduled[next].time_ms as f64 <= race_ms {
+                        state.publish(scheduled[next].clone());
+                        next += 1;
+                    }
                 }
                 Ok(())
             });
-        }
+            Some(playback)
+        };
 
         let (stop, mut stopped) = oneshot::channel();
         let state = shared.clone();
@@ -155,7 +245,34 @@ impl SimDecoderHandle {
     /// No passing is created, and its recorded time never depends on a repaint.
     pub fn playback_ms(&self) -> Option<i64> {
         self.playback
-            .map(|(start, speed)| (start.elapsed().as_secs_f64() * speed * 1000.) as i64)
+            .as_ref()
+            .map(|playback| playback.race_ms().max(0.0) as i64)
+    }
+
+    /// Current playback speed. `None` when this server only preloaded history.
+    pub fn speed(&self) -> Option<f64> {
+        self.playback.as_ref().map(|playback| playback.speed())
+    }
+
+    /// Change playback speed without restarting. Already published passings stay
+    /// published, and the race timeline continues from the current race time.
+    pub fn set_speed(&self, speed: f64) -> io::Result<()> {
+        positive_speed(speed)?;
+        let Some(playback) = &self.playback else {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "this simulator is not playing a timed scenario",
+            ));
+        };
+        let race_ms = playback.race_ms();
+        wait_until(race_ms, playback.last_ms, speed)?;
+        playback
+            .clock
+            .lock()
+            .unwrap()
+            .set_speed(speed, Instant::now());
+        playback.speed.send_replace(speed);
+        Ok(())
     }
 
     /// Inject a live passing. Panics for an invalid protocol field.

@@ -323,7 +323,7 @@ impl DeskApp {
                             NAV_TEXT
                         },
                     ),
-                    ("Publicatie", live, live_color),
+                    ("Publicatie", live.to_string(), live_color),
                 ] {
                     sides(
                         ui,

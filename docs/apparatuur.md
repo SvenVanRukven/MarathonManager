@@ -3,7 +3,7 @@
 De desk telt ronden op **één finishlus**. Kies bij **Tijdwaarneming** één bron. Gebruik een aparte oefenwedstrijd om de klok, de lussen, de chips en de borden te controleren. Een geslaagde poorttest betekent niet dat de decoder geldige metingen levert.
 
 1. Laad het evenement, controleer de transponders bij **Deelnemers** en zet de desk op **Actief**.
-2. Kies **Wedstrijd → Begin · Verwerken**. Verbind de hardware nu al, vóór **Start**. De simulator gebruikt juist tijden vanaf **Start**.
+2. Kies **Wedstrijd → Begin · Verwerken**. Verbind de hardware nu al, vóór **Start**. De simulator gebruikt juist tijden vanaf **Start**. Bij **Tijdwaarneming** kies je **1×**, **5×** of **10×**; die snelheid kun je tijdens de wedstrijd wisselen.
 3. Controleer de **tijd en tijdzone** van pc, decoder en server. Kies een echte finishlus, nooit een tussenpunt. Laat een bekende chip passeren en controleer **Laatste doorkomsten**. Vóór de start en tijdens een pauze telt de desk geen ronden.
 4. Druk op **Start**. Controleer dat één passage precies één geldige meting oplevert. Bij een verbroken verbinding: controleer de bron, verbind opnieuw en vergelijk met de registratie van de tijdwaarnemer. **Alle passings ophalen** werkt voor de simulator, P3, Ubidium en X2. AMM Converter en de JSONL-bridge sturen alleen wat het andere programma doorgeeft. Corrigeer ontbrekende ronden pas na controle.
 

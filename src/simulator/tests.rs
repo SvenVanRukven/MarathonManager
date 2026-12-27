@@ -282,6 +282,56 @@ async fn shutdown_interrupts_backpressure() {
 }
 
 #[tokio::test]
+async fn speed_change_keeps_race_time_and_reschedules_later_passings() {
+    let sim = SimDecoder {
+        speed: 10.0,
+        scenario: Some(Scenario::new(1, 3).rider(RiderSpec::new("T", 2_000))),
+        ..Default::default()
+    }
+    .start()
+    .await
+    .unwrap();
+    assert_eq!(sim.speed(), Some(10.0));
+    timeout(WAIT, async {
+        while sim.history().is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first passing");
+    let before = sim.playback_ms().unwrap();
+    sim.set_speed(1.0).unwrap();
+    assert_eq!(sim.speed(), Some(1.0));
+    let switched = sim.playback_ms().unwrap();
+    assert!(switched >= before);
+    assert!(switched - before < 80);
+    sleep(Duration::from_millis(250)).await;
+    let slowed = sim.playback_ms().unwrap();
+    let advanced = slowed - switched;
+    assert!(advanced > 80, "1× playback advanced {advanced} ms");
+    assert!(advanced < 700, "1× playback advanced {advanced} ms");
+    assert_eq!(sim.history().len(), 1);
+    sim.set_speed(10.0).unwrap();
+    timeout(WAIT, async {
+        while sim.history().len() < 2 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("second passing after speeding up");
+    let times: Vec<_> = sim.history().iter().map(|p| p.time_ms).collect();
+    assert_eq!(times[0], 2_000);
+    assert!(times[1] >= 4_000);
+    assert!(sim.set_speed(0.0).is_err());
+    assert!(SimDecoder::default()
+        .start()
+        .await
+        .unwrap()
+        .set_speed(5.0)
+        .is_err());
+}
+
+#[tokio::test]
 async fn rejects_bad_configuration_and_unterminated_commands() {
     for speed in [-1.0, f64::NAN, f64::INFINITY, f64::MIN_POSITIVE] {
         let sim = SimDecoder {
