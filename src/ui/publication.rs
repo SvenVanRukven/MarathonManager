@@ -139,8 +139,14 @@ impl LiveControls {
                 return;
             }
         };
-        // Names stay on the desk. The public board gets bibs only.
-        match Publisher::start(runtime.handle(), board, index, false, view) {
+        if !board.venues[index].allow_names {
+            self.fail(format!(
+                "Baan {} staat geen namen toe. Zet namen aan voor deze baan voordat je live publiceert.",
+                board.venues[index].name
+            ));
+            return;
+        }
+        match Publisher::start(runtime.handle(), board, index, true, view) {
             Ok(publisher) => self.publisher = Some(publisher),
             Err(error) => self.fail(error.to_string()),
         }
@@ -196,7 +202,7 @@ impl LiveControls {
                     ui.colored_label(GREEN, "Live staat uit.");
                 }
             }
-            ui.label(hint("Alleen beennummers, zonder namen."));
+            ui.label(hint("Namen en beennummers gaan naar het publieke bord."));
         } else if self.wanted || self.pending.is_some() {
             ui.spinner();
             ui.label(hint("Verbinden met de baan van dit evenement…"));

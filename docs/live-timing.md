@@ -31,7 +31,7 @@ end $$;
 
 The Bolt upgrade registers current board slugs and existing race venues or locations once. For a new baan, register it in the event manager with `registerVenue` below, or as project owner run `insert into public.live_venues (slug, name) values ('thialf', 'Thialf');`. A new race in `public.races` alone does not register a new baan. Reuse a stable slug of lowercase letters or digits separated by single hyphens, at most 64 characters.
 
-Rider names are off by default. Only the project owner should enable `allow_names` when permitted. The desk operator must also opt in per publication. Before withdrawing permission, hide or republish the board without names. The standalone view masks a named snapshot when permission is off, but changing the setting does not erase an existing Bolt table row.
+The desk publishes rider names with the standings, so the public board can show who is leading. A baan must have `allow_names` on, otherwise publication stops and the desk reports that names are not allowed. The standalone view still masks a named snapshot when permission is off, but changing the setting does not erase an existing Bolt table row. Before withdrawing permission, hide the board.
 
 ### Connected but no baan list?
 
@@ -45,7 +45,7 @@ The top-bar **Live** switch reads `public.live_publish_venues` with the built-in
 ## 2. Publish from the desktop
 
 - Load the event, then turn on the **Live** switch in the top bar next to Startklaar and Actief. The desk uses its built-in project URL and publishable key. It publishes to the registered baan whose name or slug matches the loaded event. Never use a database password, `sb_secret_…` or `service_role` as a project key.
-- Turning the switch on replaces the current board for that event baan. Use a dedicated test venue for practice. It is possible to publish an idle start list before timing starts. Turning the switch off hides the public board. The Live Marathon page shows the confirmation, not a second switch.
+- Turning the switch on replaces the current board for that event baan and includes rider names. Use a dedicated test venue for practice. It is possible to publish an idle start list before timing starts. Turning the switch off hides the public board. The Live Marathon page shows the confirmation, not a second switch.
 - A confirmed **versie** is the server acknowledgment, not just a TCP connection. Committed changes are batched, with up to four updates per second and a 15-second heartbeat until finish. Turning the **Live** switch off hides the public board. Loading another event or race stops publication and leaves that last snapshot on the site. Pause a running race before switching.
 - A connection failure never stops local timing. During a session the publisher retries with backoff, repeats a possibly committed request idempotently, then sends the latest state. A conflicting revision stops the publisher rather than overwriting another desk. On app restart, the unsent queue is gone; reload the local race, connect and publish again. This is a live board, not a remote archive.
 
