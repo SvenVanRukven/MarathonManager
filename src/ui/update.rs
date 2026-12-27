@@ -214,6 +214,11 @@ impl DeskApp {
             ui.label(hint(
                 "Sluit de wedstrijd en de tijdwaarneming voordat je bijwerkt.",
             ));
+        } else if update::flatpak_install() {
+            ui.add_space(6.);
+            ui.label(hint(
+                "Installeer het nieuwe Flatpak-bestand van de GitHub-release om bij te werken.",
+            ));
         } else if update::packaged_install().is_none() {
             ui.add_space(6.);
             ui.label(hint(

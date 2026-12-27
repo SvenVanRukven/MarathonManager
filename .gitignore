@@ -1,4 +1,6 @@
 /target
+/packaging/linux/marathon-manager
+.flatpak-builder/
 .env
 postgres.env
 __pycache__/

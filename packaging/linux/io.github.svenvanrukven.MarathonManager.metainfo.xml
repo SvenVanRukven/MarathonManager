@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.svenvanrukven.MarathonManager</id>
+  <name>MarathonManager</name>
+  <summary>Race desk for marathon speed skating</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>MarathonManager is the local race desk. This Flatpak includes PostgreSQL and prepares the local databases on first start.</p>
+  </description>
+  <launchable type="desktop-id">io.github.svenvanrukven.MarathonManager.desktop</launchable>
+</component>

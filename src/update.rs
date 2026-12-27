@@ -49,13 +49,28 @@ pub fn current_version() -> &'static str {
 }
 
 pub fn packaged_install() -> Option<PathBuf> {
+    if flatpak_install() {
+        return None;
+    }
     let exe = env::current_exe().ok()?;
     let dir = exe.parent()?.to_path_buf();
     packaged_dir(&dir).then_some(dir)
 }
 
+pub fn flatpak_install() -> bool {
+    env::var_os("FLATPAK_ID").is_some()
+}
+
 fn packaged_dir(dir: &Path) -> bool {
     dir.join("README.md").is_file() && !dir.join("Cargo.toml").is_file()
+}
+
+fn update_unavailable_message() -> String {
+    if flatpak_install() {
+        "Deze Flatpak wordt bijgewerkt door het nieuwe Flatpak-bestand van de GitHub-release te installeren.".into()
+    } else {
+        "Deze start komt uit de broncode. Werk bij met git, niet met de GitHub-release.".into()
+    }
 }
 
 pub fn token_path() -> Option<PathBuf> {
@@ -129,7 +144,7 @@ async fn check_for_update_at(api: &Url) -> Result<Option<AvailableUpdate>, Updat
 pub async fn stage_update(update: &AvailableUpdate) -> Result<PathBuf, UpdateError> {
     let install = packaged_install().ok_or_else(|| {
         UpdateError::Message(
-            "Deze start komt uit de broncode. Werk bij met git, niet met de GitHub-release.".into(),
+            update_unavailable_message(),
         )
     })?;
     let client = client()?;
@@ -176,7 +191,7 @@ pub async fn stage_update(update: &AvailableUpdate) -> Result<PathBuf, UpdateErr
 pub fn launch_replacement(payload: &Path) -> Result<(), UpdateError> {
     let install = packaged_install().ok_or_else(|| {
         UpdateError::Message(
-            "Deze start komt uit de broncode. Werk bij met git, niet met de GitHub-release.".into(),
+            update_unavailable_message(),
         )
     })?;
     let helper = payload.join(binary_name());

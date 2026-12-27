@@ -1,0 +1,48 @@
+app-id: io.github.svenvanrukven.MarathonManager
+runtime: org.freedesktop.Platform
+runtime-version: "25.08"
+sdk: org.freedesktop.Sdk
+command: marathon-manager-launch
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=x11
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --device=all
+  - --talk-name=org.freedesktop.portal.Desktop
+modules:
+  - name: postgresql
+    buildsystem: simple
+    build-commands:
+      - ./configure --prefix=/app --without-icu --without-readline
+      - make -j"${FLATPAK_BUILDER_N_JOBS:-2}"
+      - make install
+      - rm -rf /app/include /app/lib/pkgconfig
+    sources:
+      - type: archive
+        url: https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2
+        sha256: 9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55
+  - name: marathon-manager
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 marathon-manager /app/bin/marathon-manager
+      - install -Dm755 bundled-postgres.sh /app/bin/marathon-manager-launch
+      - install -Dm644 marathon-manager.desktop /app/share/applications/io.github.svenvanrukven.MarathonManager.desktop
+      - install -Dm644 io.github.svenvanrukven.MarathonManager.metainfo.xml /app/share/metainfo/io.github.svenvanrukven.MarathonManager.metainfo.xml
+      - install -Dm644 marathon-manager.png /app/share/icons/hicolor/256x256/apps/io.github.svenvanrukven.MarathonManager.png
+      - install -Dm644 README.md /app/bin/README.md
+    sources:
+      - type: file
+        path: marathon-manager
+      - type: file
+        path: ../../scripts/bundled-postgres.sh
+      - type: file
+        path: marathon-manager.desktop
+      - type: file
+        path: io.github.svenvanrukven.MarathonManager.metainfo.xml
+      - type: file
+        path: ../../assets/marathon-manager.png
+      - type: file
+        path: ../../README.md

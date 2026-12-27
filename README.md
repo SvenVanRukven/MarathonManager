@@ -16,6 +16,13 @@ Native Rust race desk for marathon speed skating on Windows and Linux. The opera
 - The Linux x86-64 download targets glibc 2.31 or newer. No Rust, Cargo or Node installation is needed for the download.
 - Source builds require Rust via rustup (`rust-toolchain.toml` pins 1.100.1), CMake, a C/C++ compiler and `protoc` with the Google protobuf include files for `ubidium-rs`. `./scripts/run.sh --setup` installs these packages on supported Linux distributions. On Windows use Visual Studio Build Tools with Desktop development with C++, NASM and a [Protocol Buffers compiler installation](https://protobuf.dev/installation/) on `PATH`. Prebuilt downloads do not need `protoc`.
 
+## Easy install
+
+The GitHub release includes two installers. Each one installs MarathonManager and a private PostgreSQL, then creates the local databases.
+
+- **Windows:** run `marathon-manager-<version>-windows-x64.msi`. It installs into `%LOCALAPPDATA%\MarathonManager` and places a desktop shortcut. The first start prepares PostgreSQL on `127.0.0.1:55432`. Administrator rights are not required.
+- **Linux:** install Flatpak, then run `flatpak install --user ./marathon-manager-<version>-linux-x64.flatpak`. Open **MarathonManager** from the application menu. The first start prepares PostgreSQL on `127.0.0.1:55432` inside the Flatpak. A later version is installed by installing the new Flatpak file. The ZIP packages below remain available when you want the folder install.
+
 ## Linux · Ubuntu, Debian, CachyOS and Arch
 
 Extract the entire ZIP and open a terminal **inside `marathon-manager`**, next to `README.md`. For a source checkout, use the repository root. Run as your normal desktop user, not with `sudo`; setup requests elevated privileges only where needed.

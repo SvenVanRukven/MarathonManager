@@ -6,6 +6,8 @@ python3 scripts/publish-github-release.py path/to/zips
 The directory must contain:
   marathon-manager-<version>-linux-x64.zip
   marathon-manager-<version>-windows-x64.zip
+  marathon-manager-<version>-linux-x64.flatpak
+  marathon-manager-<version>-windows-x64.msi
 
 The script writes SHA256SUMS next to those files and creates tag v<version>.
 """
@@ -26,6 +28,8 @@ def main():
     names = [
         f"marathon-manager-{version}-linux-x64.zip",
         f"marathon-manager-{version}-windows-x64.zip",
+        f"marathon-manager-{version}-linux-x64.flatpak",
+        f"marathon-manager-{version}-windows-x64.msi",
     ]
     assets = []
     lines = []
@@ -41,9 +45,10 @@ def main():
     tag = f"v{version}"
     notes = (
         f"MarathonManager {version}.\n\n"
-        "Linux: unpack the ZIP and run ./scripts/run.sh from the marathon-manager folder.\n"
-        "Windows: unpack the ZIP and run marathon-manager.exe from the marathon-manager folder.\n"
-        "A packaged desk can install a later release from GitHub."
+        "Windows installer: run the MSI. It installs MarathonManager and PostgreSQL.\n"
+        "Linux installer: flatpak install --user the Flatpak file. It includes PostgreSQL.\n"
+        "ZIP downloads remain available for a folder install.\n"
+        "A packaged ZIP desk can install a later release from GitHub."
     )
     subprocess.run(
         [
