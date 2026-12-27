@@ -184,6 +184,30 @@ async fn request(
     (lines, data)
 }
 
+#[test]
+fn event_venue_selects_the_registered_baan() {
+    let venues = vec![
+        Venue {
+            slug: "hoorn".into(),
+            name: "Hoorn".into(),
+            allow_names: true,
+            revision: 1,
+        },
+        Venue {
+            slug: "testbaan".into(),
+            name: "Testbaan".into(),
+            allow_names: true,
+            revision: 1,
+        },
+    ];
+    assert_eq!(venue_index(&venues, " Hoorn ").unwrap(), 0);
+    assert_eq!(venue_index(&venues, "testbaan").unwrap(), 1);
+    assert!(venue_index(&venues, "Alkmaar")
+        .unwrap_err()
+        .contains("Alkmaar"));
+    assert!(venue_index(&venues, "  ").is_err());
+}
+
 #[tokio::test]
 async fn venue_lookup_uses_only_the_publishable_key() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

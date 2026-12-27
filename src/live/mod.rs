@@ -15,6 +15,33 @@ use crate::desk::DeskView;
 pub use api::{Board, Error, Venue};
 pub use snapshot::{average_kmh, Snapshot};
 
+/// Built-in Live Marathon project. The desk does not ask for these values.
+pub const PROJECT_URL: &str = "https://scrambled.invalid";
+pub const PUBLISHABLE_KEY: &str = "sb_publishable_scrambled";
+
+/// Match the event's baan to one registered live venue, by name or slug.
+pub fn venue_index(venues: &[Venue], event_venue: &str) -> Result<usize, String> {
+    let needle = event_venue.trim();
+    if needle.is_empty() {
+        return Err("Het evenement heeft geen baan.".into());
+    }
+    let matches: Vec<usize> = venues
+        .iter()
+        .enumerate()
+        .filter(|(_, venue)| {
+            venue.name.eq_ignore_ascii_case(needle) || venue.slug.eq_ignore_ascii_case(needle)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    match matches.as_slice() {
+        [index] => Ok(*index),
+        [] => Err(format!(
+            "Geen live-baan voor {needle}. Gebruik dezelfde baannaam als in het live-project."
+        )),
+        _ => Err(format!("Meer dan één live-baan past bij {needle}.")),
+    }
+}
+
 #[derive(Clone)]
 pub enum Status {
     Sending,

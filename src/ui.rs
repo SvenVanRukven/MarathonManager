@@ -54,8 +54,6 @@ enum Dialog {
     Finish,
     Sprint,
     Log(i64),
-    Hide,
-    StopPublishing,
 }
 
 struct Notice {
@@ -450,6 +448,7 @@ impl DeskApp {
                                 self.view.active = active;
                             }
                             phase(ui, &self.view.phase);
+                            self.live.header_toggle(ui);
                         }
                     },
                 );
@@ -524,7 +523,6 @@ impl DeskApp {
                     Dialog::Passing { rider, id, exclude } => {
                         self.passing_dialog(ui, rider, id, exclude)
                     }
-                    Dialog::Hide | Dialog::StopPublishing => self.publication_dialog(ui, dialog),
                 }
             });
         if output.should_close() {
@@ -561,7 +559,10 @@ impl eframe::App for DeskApp {
             self.notice = None;
         }
         self.poll_export();
-        self.live.poll();
+        self.live.poll(&self.runtime, &self.view);
+        if let Some(error) = self.live.take_notice() {
+            self.error(error);
+        }
         self.drain_timing();
         if running && self.last_tick.elapsed() >= Duration::from_millis(250) {
             self.last_tick = Instant::now();

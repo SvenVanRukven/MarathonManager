@@ -1,67 +1,58 @@
 use super::*;
-use crate::live::{self, Board, Publisher, Snapshot, Status, Venue};
-use tokio::sync::oneshot;
+use crate::live::{
+    self, venue_index, Board, Publisher, Snapshot, Status, PROJECT_URL, PUBLISHABLE_KEY,
+};
 
-fn venue_picker(ui: &mut Ui, id: &str, venues: &[Venue], selected: &mut Option<usize>) {
-    egui::ComboBox::from_id_salt(id)
-        .width(ui.available_width())
-        .truncate()
-        .selected_text(
-            selected
-                .and_then(|i| venues.get(i))
-                .map_or("Selecteer baan…", |v| v.name.as_str()),
-        )
-        .show_ui(ui, |ui| {
-            for (i, venue) in venues.iter().enumerate() {
-                ui.selectable_value(
-                    selected,
-                    Some(i),
-                    format!("{}  /{}", venue.name, venue.slug),
-                );
-            }
-        });
-}
-
+#[derive(Default)]
 pub(super) struct LiveControls {
     pub publisher: Option<Publisher>,
     board: Option<Board>,
-    pending: Option<oneshot::Receiver<Result<Board, live::Error>>>,
-    url: String,
-    key: String,
+    pending: Option<tokio::sync::oneshot::Receiver<Result<Board, live::Error>>>,
     error: Option<String>,
-    venue: Option<usize>,
-    confirm: bool,
-    names: bool,
-}
-
-impl Default for LiveControls {
-    fn default() -> Self {
-        Self {
-            publisher: None,
-            board: None,
-            pending: None,
-            url: std::env::var("SUPABASE_URL").unwrap_or_default(),
-            key: std::env::var("SUPABASE_PUBLISHABLE_KEY").unwrap_or_default(),
-            error: None,
-            venue: None,
-            confirm: false,
-            names: false,
-        }
-    }
+    notice: Option<String>,
+    wanted: bool,
 }
 
 impl LiveControls {
     pub fn reset_race(&mut self) {
-        self.venue = None;
-        self.confirm = false;
-        self.names = false;
+        self.wanted = false;
         self.publisher = None;
+        self.board = None;
+        self.pending = None;
         self.error = None;
+        self.notice = None;
+    }
+
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
+    }
+
+    pub fn set_wanted(&mut self, on: bool) {
+        self.wanted = on;
+        self.error = None;
+        self.notice = None;
+        if !on {
+            if let Some(publisher) = &self.publisher {
+                if !publisher.hiding() {
+                    publisher.hide();
+                }
+            } else {
+                self.pending = None;
+                self.board = None;
+            }
+        }
+    }
+
+    fn fail(&mut self, message: String) {
+        self.wanted = false;
+        self.error = Some(message.clone());
+        self.notice = Some(message);
     }
 
     pub fn busy(&self) -> bool {
-        self.pending.is_some() || self.publisher.is_some()
+        self.pending.is_some() || self.publisher.is_some() || self.wanted
     }
+
     pub fn confirmed(&self) -> bool {
         self.publisher
             .as_ref()
@@ -78,53 +69,111 @@ impl LiveControls {
                 Status::Sending => ("Verzenden…", ICE),
                 Status::Confirmed { .. } => ("Online", ICE),
             },
+            None if self.wanted => ("Verbinden…", ICE),
             None => ("Lokaal", NAV_TEXT),
         }
     }
 
-    pub fn poll(&mut self) {
-        let Some(rx) = &mut self.pending else {
-            return;
-        };
-        match rx.try_recv() {
-            Ok(Ok(board)) => self.board = Some(board),
-            Ok(Err(err)) => self.error = Some(err.to_string()),
-            Err(oneshot::error::TryRecvError::Empty) => return,
-            Err(oneshot::error::TryRecvError::Closed) => {
-                self.error = Some("Verzoek onderbroken. Verbind opnieuw.".into());
+    pub fn poll(&mut self, runtime: &Runtime, view: &DeskView) {
+        if let Some(rx) = &mut self.pending {
+            match rx.try_recv() {
+                Ok(Ok(board)) => self.board = Some(board),
+                Ok(Err(err)) => self.fail(err.to_string()),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return,
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                    self.fail("Verzoek onderbroken. Zet live opnieuw aan.".into());
+                }
+            }
+            self.pending = None;
+        }
+
+        if self.wanted && self.publisher.is_none() && self.pending.is_none() {
+            if let Some(board) = self.board.take() {
+                self.start(runtime, board, view);
+            } else if self.error.is_none() {
+                self.connect(runtime);
             }
         }
-        self.pending = None;
+
+        if !self.wanted {
+            if let Some(publisher) = &self.publisher {
+                match publisher.status() {
+                    Status::Hidden => {
+                        self.publisher = None;
+                        self.board = None;
+                    }
+                    Status::Failed(message) => {
+                        self.fail(message);
+                        self.publisher = None;
+                    }
+                    _ if !publisher.hiding() => publisher.hide(),
+                    _ => {}
+                }
+            }
+        } else if let Some(publisher) = &self.publisher {
+            if let Status::Failed(message) = publisher.status() {
+                self.fail(message);
+                self.publisher = None;
+            }
+        }
     }
 
-    fn load_venues(&mut self, runtime: &Runtime) {
-        let (tx, rx) = oneshot::channel();
+    fn connect(&mut self, runtime: &Runtime) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
         self.error = None;
-        self.venue = None;
-        self.names = false;
-        self.confirm = false;
         self.pending = Some(rx);
-        if let Some(board) = self.board.take() {
-            runtime.spawn(async move {
-                let _ = tx.send(board.reload().await);
-            });
-            return;
-        }
-        let (url, key) = (self.url.clone(), self.key.clone());
         runtime.spawn(async move {
-            let _ = tx.send(Board::connect(&url, &key).await);
+            let _ = tx.send(Board::connect(PROJECT_URL, PUBLISHABLE_KEY).await);
         });
     }
 
-    fn form(&mut self, ui: &mut Ui, runtime: &Runtime, view: &DeskView) -> Option<Dialog> {
-        title(ui, icon::BROADCAST, "Supabase");
+    fn start(&mut self, runtime: &Runtime, board: Board, view: &DeskView) {
+        let Some(event) = &view.event else {
+            self.fail("Laad eerst een evenement.".into());
+            return;
+        };
+        let index = match venue_index(&board.venues, &event.venue) {
+            Ok(index) => index,
+            Err(error) => {
+                self.fail(error);
+                return;
+            }
+        };
+        // Names stay on the desk. The public board gets bibs only.
+        match Publisher::start(runtime.handle(), board, index, false, view) {
+            Ok(publisher) => self.publisher = Some(publisher),
+            Err(error) => self.fail(error.to_string()),
+        }
+    }
+
+    pub fn header_toggle(&mut self, ui: &mut Ui) {
+        let mut on = self.wanted;
+        if live_switch(ui, &mut on)
+            .on_hover_text("Publiceer de baan van dit evenement")
+            .changed()
+        {
+            self.set_wanted(on);
+        }
+    }
+
+    fn form(&mut self, ui: &mut Ui, view: &DeskView) {
+        title(ui, icon::BROADCAST, "Live");
         if let Some(error) = &self.error {
             ui.colored_label(RED, error);
         }
-        if let Some(p) = &self.publisher {
-            ui.label(bold(format!("{}   /{}", p.venue.name, p.venue.slug), 16.));
-            let mut hide = false;
-            match p.status() {
+        if !view.loaded {
+            ui.label(hint("Laad eerst een evenement."));
+            return;
+        }
+        if let Some(event) = &view.event {
+            ui.label(hint(format!("Baan van het evenement: {}", event.venue)));
+        }
+        if let Some(publisher) = &self.publisher {
+            ui.label(bold(
+                format!("{}   /{}", publisher.venue.name, publisher.venue.slug),
+                16.,
+            ));
+            match publisher.status() {
                 Status::Sending => {
                     ui.spinner();
                     ui.label("Wachten op bevestiging van Supabase…");
@@ -133,136 +182,61 @@ impl LiveControls {
                     let time = at.with_timezone(&Amsterdam).format("%H:%M:%S %Z");
                     pill(ui, format!("Bevestigd · versie {revision}"), GREEN, MINT);
                     ui.label(hint(format!("Laatst bevestigd om {time}")));
-                    hide = !p.hiding();
                 }
                 Status::Reconnecting { delay } => {
                     ui.colored_label(
                         ORANGE,
                         format!("Offline · nieuwe poging over maximaal {delay} s."),
                     );
-                    ui.label(hint(
-                        "De tijd loopt lokaal door. Na herstel volgt de nieuwste stand.",
-                    ));
                 }
                 Status::Failed(message) => {
                     ui.colored_label(RED, message);
                 }
                 Status::Hidden => {
-                    ui.colored_label(GREEN, "Publicatie gewist op de server.");
+                    ui.colored_label(GREEN, "Live staat uit.");
                 }
             }
-            if p.hiding() && !matches!(p.status(), Status::Hidden | Status::Failed(_)) {
-                ui.label("Wissen is nog niet bevestigd.");
-            }
-            if !matches!(p.status(), Status::Hidden) {
-                ui.label(hint(if p.names {
-                    "Publicatie met namen."
-                } else {
-                    "Alleen beennummers, zonder namen."
-                }));
-                if ui
-                    .add(secondary(format!("{}  API-pad kopiëren", icon::COPY)))
-                    .clicked()
-                {
-                    ui.ctx().copy_text(format!(
-                        "{}/rest/v1/live_boards?venue_slug=eq.{}",
-                        self.url.trim().trim_end_matches('/'),
-                        p.venue.slug
-                    ));
-                }
-                if hide && ui.add(secondary("Bord verbergen")).clicked() {
-                    return Some(Dialog::Hide);
-                }
-                ui.label(hint(
-                    "Stoppen beëindigt de verbinding. De laatst bevestigde stand blijft op de website staan.",
-                ));
-                if ui.add(secondary("Stoppen")).clicked() {
-                    return Some(Dialog::StopPublishing);
-                }
-            } else if ui.button("Terug naar verbinden").clicked() {
-                self.reset_race();
-            }
-        } else if self.pending.is_some() {
+            ui.label(hint("Alleen beennummers, zonder namen."));
+        } else if self.wanted || self.pending.is_some() {
             ui.spinner();
-            ui.label(hint("Banen ophalen…"));
-        } else if let Some(board) = &self.board {
-            ui.label(hint(
-                "Kies de baan waarvan het openbare bord wordt vervangen.",
-            ));
-            let previous = self.venue;
-            venue_picker(ui, "publish-venue", &board.venues, &mut self.venue);
-            if self.venue != previous {
-                self.confirm = false;
-                self.names = false;
-            }
-            let Some(index) = self.venue else {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add(secondary("Banen opnieuw laden")).clicked() {
-                        self.load_venues(runtime);
-                    } else if ui.button("Andere verbinding").clicked() {
-                        self.board = None;
-                        self.reset_race();
-                    }
-                });
-                return None;
-            };
-            let venue = &board.venues[index];
-            if venue.allow_names {
-                if ui
-                    .checkbox(&mut self.names, "Ook namen publiceren")
-                    .changed()
-                {
-                    self.confirm = false;
-                }
-            } else {
-                ui.label(hint(
-                    "Deze baan staat alleen beennummers toe. Namen blijven op de desk.",
-                ));
-            }
-            if let (Some(e), Some(r)) = (&view.event, &view.race) {
-                ui.label(bold(format!("{}  ·  {}", e.name, r.name), 14.));
-                ui.label(hint(format!(
-                    "Van {} naar /{} · vervangt het openbare bord van deze baan.",
-                    e.venue, venue.slug
-                )));
-                ui.checkbox(&mut self.confirm, "Baan en publicatie gecontroleerd");
-            } else {
-                ui.label(hint("Laad eerst een evenement op de desk."));
-            }
-            if ui
-                .add_enabled(self.confirm && view.loaded, action("Start publicatie"))
-                .clicked()
-            {
-                self.confirm = false;
-                let board = self.board.take().unwrap();
-                match Publisher::start(runtime.handle(), board, index, self.names, view) {
-                    Ok(p) => self.publisher = Some(p),
-                    Err(error) => self.error = Some(error.to_string()),
-                }
-            } else {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add(secondary("Banen opnieuw laden")).clicked() {
-                        self.load_venues(runtime);
-                    } else if ui.button("Andere verbinding").clicked() {
-                        self.board = None;
-                        self.reset_race();
-                    }
-                });
-            }
+            ui.label(hint("Verbinden met de baan van dit evenement…"));
         } else {
-            ui.label(hint(
-                "Vul de project-URL en de publishable key in. De lokale timing werkt ook zonder verbinding.",
-            ));
-            ui.vertical(|ui| {
-                field(ui, "Project-URL", &mut self.url, "https://….supabase.co");
-                field(ui, "Publishable key", &mut self.key, "sb_publishable_…");
-                if ui.add(action("Verbinden")).clicked() {
-                    self.load_venues(runtime);
-                }
-            });
+            ui.label(hint("Uit. De lokale stand blijft op de desk."));
         }
-        None
     }
+}
+
+fn live_switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(86., 22.), egui::Sense::click());
+    let mut response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let track = if *on { GREEN } else { MUTED };
+    let switch = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 16., rect.center().y),
+        vec2(32., 18.),
+    );
+    ui.painter().rect_filled(switch, 9., track);
+    let knob_x = if *on {
+        switch.right() - 9.
+    } else {
+        switch.left() + 9.
+    };
+    ui.painter()
+        .circle_filled(egui::pos2(knob_x, switch.center().y), 7., WHITE);
+    ui.painter().text(
+        egui::pos2(rect.left() + 38., rect.center().y),
+        Align2::LEFT_CENTER,
+        "Live",
+        bold_font(13.),
+        if *on { GREEN } else { MUTED },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), *on, "Live")
+    });
+    response
 }
 
 impl DeskApp {
@@ -334,48 +308,10 @@ impl DeskApp {
                 });
             }
             card(right, |ui| {
-                if let Some(dialog) = self.live.form(ui, &self.runtime, &self.view) {
-                    self.open(dialog);
-                }
+                self.live.form(ui, &self.view);
                 ui.separator();
                 ui.label(hint("Transponders, relatienummers en privégegevens van de inschrijving blijven op de desk."));
             });
-        });
-    }
-
-    pub(super) fn publication_dialog(&mut self, ui: &mut Ui, dialog: Dialog) {
-        let clear = dialog == Dialog::Hide;
-        if clear {
-            ui.label(bold("Openbaar bord verbergen?", 21.));
-            ui.label("De publieke stand van deze baan wordt gewist. De wedstrijd en alle lokale gegevens blijven behouden.");
-        } else {
-            ui.label(bold("Publicatie stoppen?", 21.));
-            ui.label("Niet-bevestigde wijzigingen gaan niet mee. De laatste online stand blijft zichtbaar. Kies Bord verbergen om die te wissen.");
-        }
-        ui.horizontal(|ui| {
-            if ui
-                .add(
-                    action(if clear {
-                        "Verbergen"
-                    } else {
-                        "Stop bevestigen"
-                    })
-                    .fill(RED),
-                )
-                .clicked()
-            {
-                if clear {
-                    if let Some(p) = &self.live.publisher {
-                        p.hide();
-                    }
-                } else {
-                    self.live.reset_race();
-                }
-                self.dialog = None;
-            }
-            if ui.add(secondary("Annuleren")).clicked() {
-                ui.close();
-            }
         });
     }
 }

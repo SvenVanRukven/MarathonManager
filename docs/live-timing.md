@@ -1,10 +1,10 @@
 # Live Marathon · Supabase API v1
 
-The Rust desk publishes one current board per **baan**. Your Bolt.new spectator site reads that board over HTTPS and watches for updates. A visitor joining mid-race gets the entire current state without signing in. The desk publishes with the same project URL and publishable key. That key can replace a live board, so do not treat it as a read-only secret.
+The Rust desk publishes one current board per **baan**. Your Bolt.new spectator site reads that board over HTTPS and watches for updates. A visitor joining mid-race gets the entire current state without signing in. The desk publishes with its built-in project URL and publishable key. That key can replace a live board, so do not treat it as a read-only secret.
 
 ## 1. Manage access
 
-The desk lists every registered baan and publishes with the project URL and publishable key. It does not ask for an email address or password. Operator assignment in the web event manager does not gate that write. Anyone who has the publishable key can replace a registered board through `publish_live_timing`. Direct writes to the board tables stay closed, and the RPC still rejects an invalid snapshot.
+The desk publishes to the baan of the loaded event with its built-in project URL and publishable key. It does not ask for an email address or password. Operator assignment in the web event manager does not gate that write. Anyone who has the publishable key can replace a registered board through `publish_live_timing`. Direct writes to the board tables stay closed, and the RPC still rejects an invalid snapshot.
 
 ### Installing on another project
 
@@ -35,7 +35,7 @@ Rider names are off by default. Only the project owner should enable `allow_name
 
 ### Connected but no baan list?
 
-**Verbinden** reads `public.live_publish_venues` with the publishable key. It does not publish anything and does not require a loaded race.
+The top-bar **Live** switch reads `public.live_publish_venues` with the built-in publishable key and then publishes to the event baan.
 
 1. Check that the project URL and publishable key are from the **same Supabase project** as the site. In its SQL Editor run [check-live-timing.sql](../supabase/check-live-timing.sql). It is read-only; all six checks should be `true` for the latest contract.
 2. **HTTP 404**: make sure the Data API is enabled and `public` is exposed. Check the installation path above. **HTTP 400/406**: compare the view's columns with the migration. **HTTP 403**: check the migration's explicit grants for the publishable key. Do not rerun the entire migration over a partial installation, expose `live_private`, disable RLS or use an admin key. For objects recently added but not visible in PostgREST, run `notify pgrst, 'reload schema';` in the SQL Editor.
@@ -44,9 +44,9 @@ Rider names are off by default. Only the project owner should enable `allow_name
 
 ## 2. Publish from the desktop
 
-- Open **Live Marathon**. Set the project URL (`https://<project-ref>.supabase.co`) and publishable `sb_publishable_…` key from the Supabase **Connect** dialog. Optionally set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in the desk's `.env`. Plain HTTP is allowed only for a local development stack on loopback. Never use a database password, `sb_secret_…` or `service_role` as a project key.
-- Load the event and race. Choose **Verbinden**, choose the baan, check the event/race **and target** and confirm. **Start publicatie** replaces the current board for that venue. Use a dedicated test venue for practice. It is possible to publish an idle start list before timing starts.
-- A confirmed **versie** is the server acknowledgment, not just a TCP connection. Committed changes are batched, with up to four updates per second and a 15-second heartbeat until finish. **Stoppen** disconnects, retaining the last confirmed snapshot. **Bord verbergen** publishes a blank board: wait for the server's confirmation before leaving. Loading another event or race also stops publication and leaves that last snapshot on the site. Pause a running race before switching.
+- Load the event, then turn on the **Live** switch in the top bar next to Startklaar and Actief. The desk uses its built-in project URL and publishable key. It publishes to the registered baan whose name or slug matches the loaded event. Never use a database password, `sb_secret_…` or `service_role` as a project key.
+- Turning the switch on replaces the current board for that event baan. Use a dedicated test venue for practice. It is possible to publish an idle start list before timing starts. Turning the switch off hides the public board. The Live Marathon page shows the confirmation, not a second switch.
+- A confirmed **versie** is the server acknowledgment, not just a TCP connection. Committed changes are batched, with up to four updates per second and a 15-second heartbeat until finish. Turning the **Live** switch off hides the public board. Loading another event or race stops publication and leaves that last snapshot on the site. Pause a running race before switching.
 - A connection failure never stops local timing. During a session the publisher retries with backoff, repeats a possibly committed request idempotently, then sends the latest state. A conflicting revision stops the publisher rather than overwriting another desk. On app restart, the unsent queue is gone; reload the local race, connect and publish again. This is a live board, not a remote archive.
 
 ## 3. Connect Bolt.new
@@ -116,4 +116,4 @@ The desk selects a target from `GET /rest/v1/live_publish_venues` with the publi
 
 ## Commissioning checklist
 
-Test with a non-production baan. The configured board should first be empty. Publish an exercise race, open the site midway through, check that a second venue stays unchanged, pause/resume, drop and restore network connectivity, and finish. Verify that **Bord verbergen** empties the site after acknowledgment. Confirm public Broadcast delivery in your own project's Realtime Inspector and check plan limits before a large audience. Local tests do not provision a hosted project.
+Test with a non-production baan. The configured board should first be empty. Publish an exercise race, open the site midway through, check that a second venue stays unchanged, pause/resume, drop and restore network connectivity, and finish. Verify that turning the top-bar **Live** switch off empties the site after acknowledgment. Confirm public Broadcast delivery in your own project's Realtime Inspector and check plan limits before a large audience. Local tests do not provision a hosted project.
