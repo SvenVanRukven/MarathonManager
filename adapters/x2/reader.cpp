@@ -14,6 +14,12 @@
 #include <string>
 #include <thread>
 
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 #include <MylapsSDK.h>
 
 namespace {
@@ -152,7 +158,16 @@ int main() {
         }
         mdp_sdk_messagequeue_process(session.sdk, true, MDP_SECOND / 10);
     }
+    // The command thread holds the stdin lock while blocked in getline.
+    // Returning from main would then deadlock in stdio cleanup, and the desk
+    // would never see the helper exit. Close stdin so that read ends, then join.
     stop = true;
-    commands.detach();
+#ifdef _WIN32
+    _close(0);
+#else
+    close(STDIN_FILENO);
+#endif
+    if (commands.joinable()) commands.join();
+    std::fflush(stdout);
     return session.failed ? 8 : 0;
 }
