@@ -323,6 +323,7 @@ impl DeskApp {
             let mut columns = vec![
                 ("Nr.", 43.),
                 ("Been", 55.),
+                ("Relnr.", 88.),
                 ("Naam", 107.),
                 ("Rnd", 49.),
                 ("Tijd", 88.),
@@ -345,6 +346,7 @@ impl DeskApp {
                     let mut out = vec![
                         r.nr.to_string(),
                         r.bib.clone(),
+                        r.relnr.clone(),
                         self.rider_name(&r.name),
                         r.laps.to_string(),
                         r.time.clone(),
@@ -366,6 +368,7 @@ impl DeskApp {
             &[
                 ("Pos.", 54.),
                 ("Been", 62.),
+                ("Relnr.", 96.),
                 ("Naam", 140.),
                 ("Ronde", 72.),
                 ("Tijd", 98.),
@@ -385,6 +388,7 @@ impl DeskApp {
                 vec![
                     r.nr.to_string(),
                     r.bib.clone(),
+                    r.relnr.clone(),
                     self.rider_name(&r.name),
                     r.laps.to_string(),
                     r.time.clone(),
@@ -413,6 +417,7 @@ impl DeskApp {
         let mut columns = vec![
             ("Tijd / +race", 115.),
             ("Been", 57.),
+            ("Relnr.", 96.),
             ("Naam", 119.),
             ("Ronde", 65.),
         ];
@@ -442,6 +447,7 @@ impl DeskApp {
                 let mut out = vec![
                     p.tijd.clone(),
                     p.bib.clone(),
+                    p.relnr.clone(),
                     self.rider_name(&p.naam),
                     p.lap.map(|v| v.to_string()).unwrap_or_default(),
                 ];
@@ -484,7 +490,10 @@ impl DeskApp {
         let action_name = if exclude { "Uitsluiten" } else { "Herstellen" };
         ui.label(bold(format!("Meting {id} · {action_name}"), 21.));
         if let Some(p) = self.view.passings.iter().find(|p| p.id == id) {
-            ui.label(format!("Beennummer {} · {}", p.bib, p.tijd));
+            ui.label(format!(
+                "Beennummer {} · Relnr. {} · {}",
+                p.bib, p.relnr, p.tijd
+            ));
         }
         ui.label("De oorspronkelijke meting blijft bewaard. Deze correctie verschijnt in het logboek en op het livebord als je publiceert.");
         ui.horizontal(|ui| {
@@ -682,6 +691,7 @@ impl DeskApp {
                     vec![
                         result.rank.map(|rank| rank.to_string()).unwrap_or_default(),
                         rider.map(|rider| rider.bib.clone()).unwrap_or_default(),
+                        rider.map(|rider| rider.relnr.clone()).unwrap_or_default(),
                         rider
                             .map(|rider| rider.category.clone())
                             .unwrap_or_default(),
@@ -707,6 +717,7 @@ impl DeskApp {
                     vec![
                         row.nr.to_string(),
                         row.bib.clone(),
+                        row.relnr.clone(),
                         row.category.clone(),
                         self.rider_name(&row.name),
                         row.laps.to_string(),
@@ -741,6 +752,7 @@ impl DeskApp {
             &[
                 ("Pos.", 54.),
                 ("Been", 62.),
+                ("Relnr.", 96.),
                 ("Cat.", 80.),
                 ("Naam", 140.),
                 ("Ronde", 72.),
@@ -794,6 +806,7 @@ impl DeskApp {
                     &[
                         ("Rang", 65.),
                         ("Been", 64.),
+                        ("Relnr.", 96.),
                         ("Naam", 162.),
                         ("Ronden", 81.),
                         ("Tijd", 108.),
@@ -811,6 +824,7 @@ impl DeskApp {
                         vec![
                             r.rank.map(|v| v.to_string()).unwrap_or_default(),
                             rider.map(|v| v.bib.clone()).unwrap_or_default(),
+                            rider.map(|v| v.relnr.clone()).unwrap_or_default(),
                             rider.map(|v| self.rider_name(&v.name)).unwrap_or_default(),
                             r.laps.to_string(),
                             r.time_ms.map(format_gap_ms).unwrap_or_default(),

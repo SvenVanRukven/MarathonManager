@@ -193,6 +193,7 @@ impl DeskApp {
                     let headers = if split_times {
                         &[
                             ("Been", 56.),
+                            ("Relnr.", 88.),
                             ("Naam", 125.),
                             ("Rnd", 52.),
                             ("Tijd", 95.),
@@ -232,6 +233,7 @@ impl DeskApp {
                             if split_times {
                                 return vec![
                                     r.bib.clone(),
+                                    r.relnr.clone(),
                                     self.rider_name(&r.name),
                                     r.laps.to_string(),
                                     r.time.clone(),
@@ -713,6 +715,7 @@ impl DeskApp {
                     &[
                         ("Rang", 60.),
                         ("Been", 66.),
+                        ("Relnr.", 96.),
                         ("Naam", 165.),
                         ("Evenement", 170.),
                         ("Wedstrijd", 140.),
@@ -728,6 +731,7 @@ impl DeskApp {
                         vec![
                             r.rank.map(|n| n.to_string()).unwrap_or_default(),
                             r.bib.clone(),
+                            r.relnr.clone(),
                             self.rider_name(&r.rider_name),
                             r.event_name.clone(),
                             r.race_name.clone(),
