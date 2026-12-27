@@ -1,12 +1,17 @@
 //! Read confirmed marathon start lists from Vantage Manager Cloud.
-//! The desk signs in with the operator's own manager account. The password is
-//! not stored.
+//! The desk signs in with the operator's own manager account. When the operator
+//! asks the desk to remember that login, the email and password stay in a
+//! private file in the user config folder until the password changes or the
+//! operator turns remembering off.
 
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use reqwest::{Client, StatusCode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_BASE: &str = "https://emandovantage.com";
 
@@ -273,7 +278,128 @@ fn normalize_base(base: &str) -> Result<String, Error> {
 }
 
 pub fn base_url() -> String {
-    std::env::var("VANTAGE_URL").unwrap_or_else(|_| DEFAULT_BASE.to_string())
+    env::var("VANTAGE_URL").unwrap_or_else(|_| DEFAULT_BASE.to_string())
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedLogin {
+    pub email: String,
+    pub password: String,
+}
+
+pub fn login_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("vantage.json"))
+}
+
+pub fn load_login() -> Option<SavedLogin> {
+    load_login_at(&login_path()?)
+}
+
+pub fn save_login(email: &str, password: &str) -> Result<(), Error> {
+    let path = login_path().ok_or_else(|| {
+        Error::Message("Kan de Vantage-aanmelding niet opslaan op deze computer.".into())
+    })?;
+    save_login_at(&path, email, password)
+}
+
+pub fn clear_login() -> Result<(), Error> {
+    match login_path() {
+        Some(path) => clear_login_at(&path),
+        None => Ok(()),
+    }
+}
+
+fn config_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("marathon-manager"))
+    }
+    #[cfg(not(windows))]
+    {
+        env::var_os("XDG_CONFIG_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+            .map(|config| config.join("marathon-manager"))
+    }
+}
+
+fn load_login_at(path: &Path) -> Option<SavedLogin> {
+    let text = fs::read_to_string(path).ok()?;
+    let saved: SavedLogin = serde_json::from_str(&text).ok()?;
+    let email = saved.email.trim().to_owned();
+    if email.is_empty() || saved.password.is_empty() {
+        return None;
+    }
+    Some(SavedLogin {
+        email,
+        password: saved.password,
+    })
+}
+
+fn save_login_at(path: &Path, email: &str, password: &str) -> Result<(), Error> {
+    let email = email.trim();
+    if email.is_empty() || password.is_empty() {
+        return Err(Error::Message(
+            "Vul het Vantage-e-mailadres en wachtwoord in.".into(),
+        ));
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|_| {
+            Error::Message("Kan de Vantage-aanmelding niet opslaan op deze computer.".into())
+        })?;
+        restrict_dir(dir);
+    }
+    let body = serde_json::to_vec_pretty(&SavedLogin {
+        email: email.to_owned(),
+        password: password.to_owned(),
+    })
+    .map_err(|_| Error::Message("Kan de Vantage-aanmelding niet opslaan.".into()))?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, body).map_err(|_| {
+        Error::Message("Kan de Vantage-aanmelding niet opslaan op deze computer.".into())
+    })?;
+    restrict_file(&tmp);
+    fs::rename(&tmp, path).map_err(|_| {
+        let _ = fs::remove_file(&tmp);
+        Error::Message("Kan de Vantage-aanmelding niet opslaan op deze computer.".into())
+    })?;
+    restrict_file(path);
+    Ok(())
+}
+
+fn clear_login_at(path: &Path) -> Result<(), Error> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(Error::Message(
+            "Kan de opgeslagen Vantage-aanmelding niet wissen.".into(),
+        )),
+    }
+}
+
+fn restrict_dir(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+fn restrict_file(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
 }
 
 #[cfg(test)]
@@ -353,5 +479,57 @@ mod tests {
         assert_eq!(riders[0].category, "Dames");
         assert_eq!(riders[1].bib, "12");
         assert_eq!(riders[1].category, "Heren");
+    }
+
+    fn temp_login_path() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mm-vantage-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("vantage.json")
+    }
+
+    #[test]
+    fn remembered_login_round_trips_and_can_be_forgotten() {
+        let path = temp_login_path();
+        assert_eq!(load_login_at(&path), None);
+        save_login_at(&path, " desk@example.test ", "secret").unwrap();
+        assert_eq!(
+            load_login_at(&path),
+            Some(SavedLogin {
+                email: "desk@example.test".into(),
+                password: "secret".into(),
+            })
+        );
+        save_login_at(&path, "desk@example.test", "changed").unwrap();
+        assert_eq!(
+            load_login_at(&path).map(|saved| saved.password),
+            Some("changed".into())
+        );
+        clear_login_at(&path).unwrap();
+        assert_eq!(load_login_at(&path), None);
+        clear_login_at(&path).unwrap();
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn remembered_login_rejects_blank_fields_and_ignores_broken_files() {
+        let path = temp_login_path();
+        assert!(save_login_at(&path, " ", "secret").is_err());
+        assert!(save_login_at(&path, "desk@example.test", "").is_err());
+        fs::write(&path, "{not json").unwrap();
+        assert_eq!(load_login_at(&path), None);
+        fs::write(&path, r#"{"email":"","password":"secret"}"#).unwrap();
+        assert_eq!(load_login_at(&path), None);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remembered_login_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_login_path();
+        save_login_at(&path, "desk@example.test", "secret").unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

@@ -13,6 +13,7 @@ pub(super) struct Roster {
     archive_results: bool,
     vantage_user: String,
     vantage_password: String,
+    vantage_remember: bool,
     vantage_search: String,
     vantage_competitions: Vec<crate::vantage::Competition>,
     vantage_choice: Option<String>,
@@ -102,14 +103,7 @@ impl DeskApp {
                     self.new_rider(Dialog::Pull, "");
                 }
                 if ui.add_enabled(editable, secondary("Uit Vantage")).clicked() {
-                    if self.roster.vantage_user.is_empty() {
-                        self.roster.vantage_user =
-                            std::env::var("VANTAGE_USERNAME").unwrap_or_default();
-                    }
-                    if self.roster.vantage_password.is_empty() {
-                        self.roster.vantage_password =
-                            std::env::var("VANTAGE_PASSWORD").unwrap_or_default();
-                    }
+                    self.prepare_vantage_login();
                     self.open(Dialog::Vantage);
                 }
                 self.export_buttons(ui, crate::export::Report::Participants);
@@ -358,6 +352,41 @@ impl DeskApp {
         });
     }
 
+    fn prepare_vantage_login(&mut self) {
+        if let Some(saved) = crate::vantage::load_login() {
+            if self.roster.vantage_user.is_empty() {
+                self.roster.vantage_user = saved.email;
+            }
+            if self.roster.vantage_password.is_empty() {
+                self.roster.vantage_password = saved.password;
+            }
+            self.roster.vantage_remember = true;
+            return;
+        }
+        if self.roster.vantage_user.is_empty() {
+            self.roster.vantage_user = std::env::var("VANTAGE_USERNAME").unwrap_or_default();
+        }
+        if self.roster.vantage_password.is_empty() {
+            self.roster.vantage_password = std::env::var("VANTAGE_PASSWORD").unwrap_or_default();
+        }
+        self.roster.vantage_remember = true;
+    }
+
+    fn persist_vantage_login(&mut self) -> bool {
+        let saved = if self.roster.vantage_remember {
+            crate::vantage::save_login(&self.roster.vantage_user, &self.roster.vantage_password)
+        } else {
+            crate::vantage::clear_login()
+        };
+        match saved {
+            Ok(()) => true,
+            Err(error) => {
+                self.error(error);
+                false
+            }
+        }
+    }
+
     pub(super) fn vantage_dialog(&mut self, ui: &mut Ui) {
         ui.label(bold("Uit Vantage", 22.));
         ui.label(hint(
@@ -376,6 +405,18 @@ impl DeskApp {
                 .margin(Margin::symmetric(10, 9))
                 .desired_width(f32::INFINITY),
         );
+        if ui
+            .checkbox(&mut self.roster.vantage_remember, "Onthoud mijn gegevens")
+            .changed()
+            && !self.roster.vantage_remember
+        {
+            if let Err(error) = crate::vantage::clear_login() {
+                self.error(error);
+            }
+        }
+        ui.label(hint(
+            "Blijft op deze computer tot u het wachtwoord wijzigt of het vinkje uitzet.",
+        ));
         ui.add_space(8.);
         if ui.add(secondary("Wedstrijden laden")).clicked() {
             let user = self.roster.vantage_user.clone();
@@ -391,7 +432,9 @@ impl DeskApp {
                     self.roster.vantage_competitions = competitions;
                     self.roster.vantage_choice = None;
                     self.roster.vantage_connected = true;
-                    self.notice = None;
+                    if self.persist_vantage_login() {
+                        self.notice = None;
+                    }
                 }
                 Err(error) => self.error(error),
             }
@@ -497,22 +540,32 @@ impl DeskApp {
                         });
                         if saved {
                             let (added, skipped) = report.unwrap_or((0, 0));
+                            let remembered = self.persist_vantage_login();
                             self.dialog = None;
-                            self.roster.vantage_password.clear();
-                            self.ok(if skipped == 0 {
-                                format!("Vantage: {added} rijders ingelezen.")
-                            } else {
-                                format!(
-                                    "Vantage: {added} rijders ingelezen, {skipped} overgeslagen omdat relatienummer, transponder, of beennummer in dezelfde categorie al in gebruik is."
-                                )
-                            });
+                            if !self.roster.vantage_remember {
+                                self.roster.vantage_user.clear();
+                                self.roster.vantage_password.clear();
+                            }
+                            if remembered {
+                                self.ok(if skipped == 0 {
+                                    format!("Vantage: {added} rijders ingelezen.")
+                                } else {
+                                    format!(
+                                        "Vantage: {added} rijders ingelezen, {skipped} overgeslagen omdat relatienummer, transponder, of beennummer in dezelfde categorie al in gebruik is."
+                                    )
+                                });
+                            }
                         }
                     }
                     Err(error) => self.error(error),
                 }
             }
             if ui.add(secondary("Annuleren")).clicked() {
-                self.roster.vantage_password.clear();
+                if !self.roster.vantage_remember {
+                    let _ = crate::vantage::clear_login();
+                    self.roster.vantage_user.clear();
+                    self.roster.vantage_password.clear();
+                }
                 ui.close();
             }
         });

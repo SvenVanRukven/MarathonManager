@@ -3,6 +3,7 @@
 .flatpak-builder/
 .env
 postgres.env
+vantage.json
 __pycache__/
 *.log
 /supabase/.temp/
