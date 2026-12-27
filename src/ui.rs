@@ -10,6 +10,7 @@ mod race;
 mod style;
 mod timing;
 mod track;
+mod update;
 
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,7 @@ enum Dialog {
     Finish,
     Sprint,
     Log(i64),
+    Update,
 }
 
 struct Notice {
@@ -78,6 +80,7 @@ pub struct DeskApp {
     boards: boards::BoardControls,
     live: publication::LiveControls,
     export_job: Option<output::ExportJob>,
+    updates: update::UpdateControls,
     show_names: bool,
     last_tick: Instant,
     // Drop the feeds before the runtime that owns their tasks.
@@ -102,11 +105,13 @@ impl DeskApp {
             boards: Default::default(),
             live: Default::default(),
             export_job: None,
+            updates: Default::default(),
             show_names: true,
             last_tick: Instant::now(),
             runtime,
         };
         app.refresh();
+        app.updates.start_startup_check();
         app
     }
 
@@ -305,7 +310,7 @@ impl DeskApp {
                         }
                     }
                 }
-                ui.add_space((ui.available_height() - 112.).max(8.));
+                ui.add_space((ui.available_height() - 156.).max(8.));
                 ui.painter().hline(
                     ui.max_rect().x_range(),
                     ui.cursor().top(),
@@ -343,6 +348,27 @@ impl DeskApp {
                     .size(12.)
                     .color(NAV_TEXT),
                 );
+                let update_label = self.updates.sidebar_label();
+                let update_color = if self.updates.available_version().is_some() {
+                    ICE
+                } else {
+                    NAV_TEXT
+                };
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(update_label).size(12.).color(update_color),
+                        )
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE),
+                    )
+                    .clicked()
+                {
+                    self.open(Dialog::Update);
+                    if matches!(self.updates.phase, update::UpdatePhase::Idle) {
+                        self.updates.check();
+                    }
+                }
             });
     }
 
@@ -523,6 +549,7 @@ impl DeskApp {
                     Dialog::Passing { rider, id, exclude } => {
                         self.passing_dialog(ui, rider, id, exclude)
                     }
+                    Dialog::Update => self.update_dialog(ui),
                 }
             });
         if output.should_close() {
@@ -543,7 +570,11 @@ impl eframe::App for DeskApp {
         } else {
             ctx.request_repaint_after(Duration::from_millis(if self.timing.running() {
                 40
-            } else if self.live.busy() || self.boards.busy() || self.export_job.is_some() {
+            } else if self.live.busy()
+                || self.boards.busy()
+                || self.export_job.is_some()
+                || self.updates.busy()
+            {
                 200
             } else {
                 1000
@@ -559,6 +590,18 @@ impl eframe::App for DeskApp {
             self.notice = None;
         }
         self.poll_export();
+        if let Some(error) = self.updates.poll() {
+            if self.dialog != Some(Dialog::Update) {
+                self.error(error);
+            }
+        } else if self.dialog.is_none() && self.notice.is_none() && self.view.phase != "started" {
+            if let Some(version) = self.updates.take_announcement() {
+                self.ok(format!("Versie {version} is beschikbaar."));
+            }
+        }
+        if self.updates.close_after_launch {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.live.poll(&self.runtime, &self.view);
         if let Some(error) = self.live.take_notice() {
             self.error(error);

@@ -10,4 +10,5 @@ pub mod models;
 pub mod simulator;
 pub mod timing;
 pub mod ui;
+pub mod update;
 pub mod vantage;

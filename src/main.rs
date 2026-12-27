@@ -35,6 +35,26 @@ fn load_settings(path: &std::path::Path) -> anyhow::Result<()> {
 }
 
 fn run() -> anyhow::Result<()> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--apply-update") {
+        let pid = args
+            .next()
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| anyhow::anyhow!("missing update process"))?;
+        let payload = args
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("missing update payload"))?;
+        let install = args
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("missing install folder"))?;
+        marathon_manager::update::apply_update(
+            pid,
+            std::path::Path::new(&payload),
+            std::path::Path::new(&install),
+        )
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+        return Ok(());
+    }
     // dotenvy does not replace existing values: environment > project .env >
     // per-user Linux installer profile > defaults for existing installations.
     load_settings(std::path::Path::new(".env"))?;

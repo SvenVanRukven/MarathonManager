@@ -59,6 +59,17 @@ Copy-Item .env.example .env
 
 Uncomment `LOCAL_DATABASE_URL` and `CENTRAL_DATABASE_URL` in `.env` and enter your chosen password. Percent-encode special characters in URL credentials. Run `marathon-manager.exe` from the extracted folder. The executable carries the MarathonManager icon. `powershell -File scripts\install-desktop.ps1` places a desktop shortcut that uses that icon.
 
+## Updates
+
+A packaged desk checks the latest GitHub release of `SvenVanRukven/MarathonManager` at startup. When a newer version exists, the sidebar offers **Update**. **Bijwerken en herstarten** downloads the ZIP for this computer, checks `SHA256SUMS`, replaces the program files and keeps `.env`. The update waits until the race and the timing feed are stopped.
+
+The repository is private, so GitHub does not serve those releases without a credential. Sign in with the GitHub CLI (`gh auth login`), or save a token that can read repository contents in:
+
+- Linux: `${XDG_CONFIG_HOME:-$HOME/.config}/marathon-manager/github.token`
+- Windows: `%APPDATA%\marathon-manager\github.token`
+
+`MARATHON_GITHUB_TOKEN` or `GITHUB_TOKEN` also works. The desk does not store a token in the download. Install the first updater build by unpacking that ZIP once. A source checkout reports the latest release and does not replace the working tree.
+
 **Source checkout:** run `./scripts/run.sh` from the repository root on Linux, or use Cargo directly:
 
 ```bash
