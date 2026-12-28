@@ -224,21 +224,88 @@ fn flatpak_update_dir() -> Result<PathBuf, UpdateError> {
 fn install_flatpak(bundle: &Path) -> Result<(), UpdateError> {
     let app =
         env::var("FLATPAK_ID").unwrap_or_else(|_| "io.github.svenvanrukven.MarathonManager".into());
-    let user =
-        host_flatpak(["info", "--user", &app]).is_ok() || host_flatpak(["info", &app]).is_err();
     let bundle = bundle.to_str().ok_or_else(|| {
         UpdateError::Message("Het Flatpak-bestand heeft een ongeldig pad.".into())
     })?;
-    let mut args = vec!["install", "--bundle", "--noninteractive", "-y"];
-    if user {
-        args.insert(1, "--user");
+    if flatpak_user_install(&app) {
+        host_flatpak(flatpak_user_bundle_args(bundle)).map_err(|error| {
+            UpdateError::Message(format!("De Flatpak kon niet worden geïnstalleerd: {error}"))
+        })?;
+    } else {
+        install_system_flatpak(bundle)?;
     }
-    args.push(bundle);
-    host_flatpak(args).map_err(|error| {
-        UpdateError::Message(format!("De Flatpak kon niet worden geïnstalleerd: {error}"))
-    })?;
     host_spawn_app(&app)?;
     Ok(())
+}
+
+fn flatpak_user_install(app: &str) -> bool {
+    if let Some(user) = running_flatpak_is_user() {
+        return user;
+    }
+    if host_flatpak(["info", "--user", app]).is_ok() {
+        return true;
+    }
+    host_flatpak(["info", "--system", app]).is_err()
+}
+
+fn running_flatpak_is_user() -> Option<bool> {
+    let info = fs::read_to_string("/.flatpak-info").ok()?;
+    flatpak_info_is_user(&info)
+}
+
+fn flatpak_info_is_user(info: &str) -> Option<bool> {
+    let path = info
+        .lines()
+        .find_map(|line| line.strip_prefix("app-path="))?;
+    Some(!path.starts_with("/var/lib/flatpak/"))
+}
+
+fn flatpak_user_bundle_args(bundle: &str) -> [&str; 6] {
+    [
+        "install",
+        "--user",
+        "--bundle",
+        "--noninteractive",
+        "-y",
+        bundle,
+    ]
+}
+
+fn flatpak_system_bundle_args(bundle: &str) -> [&str; 8] {
+    [
+        "pkexec",
+        "flatpak",
+        "install",
+        "--system",
+        "--bundle",
+        "--noninteractive",
+        "-y",
+        bundle,
+    ]
+}
+
+fn install_system_flatpak(bundle: &str) -> Result<(), UpdateError> {
+    // Flatpak 1.18 treats --noninteractive and -y as "do not ask polkit".
+    // A desktop desk has no terminal, so a system bundle cannot raise that
+    // password prompt itself. pkexec asks the session agent, then installs
+    // as root.
+    if host_command(["pkexec", "--version"]).is_err() {
+        return Err(UpdateError::Message(
+            "Deze Flatpak is systeembreed geïnstalleerd. Bijwerken vraagt beheerdersrechten, maar pkexec ontbreekt.".into(),
+        ));
+    }
+    match host_command_status(flatpak_system_bundle_args(bundle)) {
+        Ok(()) => Ok(()),
+        Err((126, _)) => Err(UpdateError::Message(
+            "De Flatpak-update is geannuleerd. Bevestig het beheerderswachtwoord om deze systeembreed geïnstalleerde desk bij te werken.".into(),
+        )),
+        Err((127, detail)) => Err(UpdateError::Message(format!(
+            "Beheerdersrechten voor de Flatpak-update zijn niet gegeven. {detail}"
+        ))),
+        Err((_, detail)) => Err(UpdateError::Message(format!(
+            "De Flatpak kon niet worden geïnstalleerd: {detail}"
+        ))),
+    }
 }
 
 fn host_flatpak<I, S>(args: I) -> Result<(), String>
@@ -246,25 +313,44 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
+    let mut command = vec!["flatpak".to_string()];
+    command.extend(args.into_iter().map(|arg| arg.as_ref().to_string()));
+    host_command(command)
+}
+
+fn host_command<I, S>(args: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    host_command_status(args).map_err(|(_, detail)| detail)
+}
+
+fn host_command_status<I, S>(args: I) -> Result<(), (i32, String)>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
     let mut command = Command::new("flatpak-spawn");
-    command.arg("--host").arg("flatpak");
+    command.arg("--host");
     for arg in args {
         command.arg(arg.as_ref());
     }
     let output = command
         .stdin(Stdio::null())
         .output()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| (-1, error.to_string()))?;
     if output.status.success() {
         Ok(())
     } else {
         let detail = String::from_utf8_lossy(&output.stderr);
         let detail = detail.trim();
-        Err(if detail.is_empty() {
+        let detail = if detail.is_empty() {
             "flatpak gaf geen uitleg.".into()
         } else {
             detail.to_string()
-        })
+        };
+        Err((output.status.code().unwrap_or(-1), detail))
     }
 }
 
@@ -734,6 +820,49 @@ mod tests {
         assert!(parse_version("0.6.10") > parse_version("0.6.9"));
         assert_eq!(parse_version("0.6"), None);
         assert_eq!(parse_version("0.6.10-rc1"), None);
+    }
+
+    #[test]
+    fn flatpak_info_detects_the_system_install() {
+        let system = "\
+[Instance]
+app-path=/var/lib/flatpak/app/io.github.svenvanrukven.MarathonManager/x86_64/master/abc/files
+";
+        let user = "\
+[Instance]
+app-path=/home/sven/.local/share/flatpak/app/io.github.svenvanrukven.MarathonManager/x86_64/master/abc/files
+";
+        assert_eq!(flatpak_info_is_user(system), Some(false));
+        assert_eq!(flatpak_info_is_user(user), Some(true));
+        assert_eq!(flatpak_info_is_user("[Instance]\n"), None);
+    }
+
+    #[test]
+    fn system_flatpak_updates_ask_pkexec() {
+        assert_eq!(
+            flatpak_user_bundle_args("/tmp/desk.flatpak"),
+            [
+                "install",
+                "--user",
+                "--bundle",
+                "--noninteractive",
+                "-y",
+                "/tmp/desk.flatpak"
+            ]
+        );
+        assert_eq!(
+            flatpak_system_bundle_args("/tmp/desk.flatpak"),
+            [
+                "pkexec",
+                "flatpak",
+                "install",
+                "--system",
+                "--bundle",
+                "--noninteractive",
+                "-y",
+                "/tmp/desk.flatpak"
+            ]
+        );
     }
 
     #[test]

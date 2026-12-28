@@ -21,7 +21,7 @@ Native Rust race desk for marathon speed skating on Windows and Linux. The opera
 The GitHub release includes two installers. Each one installs MarathonManager and a private PostgreSQL, then creates the local databases.
 
 - **Windows:** run `marathon-manager-<version>-windows-x64.msi`. It installs into `%LOCALAPPDATA%\MarathonManager` and places a desktop shortcut. The first start prepares PostgreSQL on `127.0.0.1:55432`. Administrator rights are not required.
-- **Linux:** install Flatpak, then run `flatpak install --user ./marathon-manager-<version>-linux-x64.flatpak`. Open **MarathonManager** from the application menu. The first start prepares PostgreSQL on `127.0.0.1:55432` inside the Flatpak. A later Flatpak can be installed from the desk with **Bijwerken en herstarten**. The ZIP packages below remain available when you want the folder install.
+- **Linux:** install Flatpak, then run `flatpak install --user ./marathon-manager-<version>-linux-x64.flatpak`. Open **MarathonManager** from the application menu. The first start prepares PostgreSQL on `127.0.0.1:55432` inside the Flatpak. A later Flatpak can be installed from the desk with **Bijwerken en herstarten**. A user install does not need a password. A system-wide install asks for the administrator password. The ZIP packages below remain available when you want the folder install.
 
 ## Linux · Ubuntu, Debian, CachyOS and Arch
 
@@ -68,7 +68,7 @@ Uncomment `LOCAL_DATABASE_URL` and `CENTRAL_DATABASE_URL` in `.env` and enter yo
 
 ## Updates
 
-A packaged desk checks the latest GitHub release of `SvenVanRukven/MarathonManager` at startup. When a newer version exists, the sidebar offers **Update**. **Bijwerken en herstarten** downloads the package for this install, checks `SHA256SUMS`, and replaces the program. A ZIP install keeps `.env`. A Flatpak install asks the host Flatpak to install the new bundle, then starts the desk again. The update waits until the race and the timing feed are stopped.
+A packaged desk checks the latest GitHub release of `SvenVanRukven/MarathonManager` at startup. When a newer version exists, the sidebar offers **Update**. **Bijwerken en herstarten** downloads the package for this install, checks `SHA256SUMS`, and replaces the program. A ZIP install keeps `.env`. A Flatpak install asks the host Flatpak to install the new bundle, then starts the desk again. A user Flatpak updates without a password. A system-wide Flatpak asks for the administrator password through `pkexec`. The update waits until the race and the timing feed are stopped.
 
 The releases are public, so the desk does not need a GitHub token. If a lookup is refused, sign in with the GitHub CLI (`gh auth login`), or save a token that can read repository contents in:
 

@@ -217,7 +217,7 @@ impl DeskApp {
         } else if update::flatpak_install() {
             ui.add_space(6.);
             ui.label(hint(
-                "De Flatpak wordt gedownload, gecontroleerd en geïnstalleerd. Daarna start de desk opnieuw.",
+                "De Flatpak wordt gedownload, gecontroleerd en geïnstalleerd. Een systeembreed geïnstalleerde desk vraagt om het beheerderswachtwoord. Daarna start de desk opnieuw.",
             ));
         } else if !update::can_self_update() {
             ui.add_space(6.);
